@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     # vLLM / MedGemma
     medgemma_base_url: str = "http://localhost:8880/v1"
+    medgemma_api_key: str = "EMPTY"
     medgemma_model: str = "google/medgemma-1.5-4b-it"
 
     # ChromaDB
