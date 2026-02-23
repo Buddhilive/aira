@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # HuggingFace
     hf_token: str = ""
 
+    # NCBI E-utilities (optional — enables higher rate limits for PMC crawl)
+    ncbi_api_key: str = ""
+
     # App
     frontend_url: str = "http://localhost:3030"
     log_level: str = "info"
