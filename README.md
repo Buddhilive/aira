@@ -1,36 +1,183 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AIRA — AI-Powered Clinical Decision Support
 
-## Getting Started
+**AIRA** (AI Research Assistant) provides evidence-based clinical answers powered by MedGemma and a RAG pipeline grounded in peer-reviewed open-access medical literature.
 
-First, run the development server:
+## Architecture
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+Next.js Frontend → FastAPI Backend → LangGraph RAG Agent → vLLM (MedGemma)
+                                   ↘ ChromaDB (embeddings)
+                                   ↘ Celery + Redis (async crawling)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Quick Start
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### 1. Clone & Configure
 
-## Learn More
+```bash
+git clone https://github.com/Buddhilive/aira.git
+cd aira
+cp .env.example .env
+# Edit .env with your HF_TOKEN (see below)
+```
 
-To learn more about Next.js, take a look at the following resources:
+### 2. Start with Docker Compose
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+docker compose up -d
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+This starts: **Next.js** (`:3030`), **FastAPI** (`:8080`), **vLLM/MedGemma** (`:8080` internal), **ChromaDB**, **Redis**, **Celery worker**.
 
-## Deploy on Vercel
+### 3. Verify MedGemma
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+python scripts/test_medgemma.py
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+## 🔑 Hugging Face Access Setup
+
+MedGemma is a **gated model** — you need to request access before downloading.
+
+### Step 1: Request Model Access
+
+1. Go to [google/medgemma-27b-it](https://huggingface.co/google/medgemma-27b-it) on Hugging Face
+2. Click **"Request access"** and fill out the form
+3. Wait for approval (usually automatic, may take a few hours)
+
+> **Alternative (lower VRAM):** Request access to [google/medgemma-4b-it](https://huggingface.co/google/medgemma-4b-it) for the 4B variant.
+
+### Step 2: Create a Hugging Face Token
+
+1. Go to [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
+2. Click **"New token"** → select **"Read"** access
+3. Copy the token (starts with `hf_`)
+
+### Step 3: Set `HF_TOKEN`
+
+Add your token to `.env`:
+
+```bash
+HF_TOKEN=hf_your_token_here
+```
+
+Or export it directly:
+
+```bash
+export HF_TOKEN=hf_your_token_here
+```
+
+---
+
+## 🖥️ GPU Requirements
+
+### MedGemma 27B (default — `google/medgemma-27b-it`)
+
+| Setup | GPU | VRAM | Notes |
+|-------|-----|------|-------|
+| **Recommended** | 1× A100 | 80 GB | Best single-GPU option |
+| **Alternative** | 2× A6000 | 2× 48 GB | Multi-GPU with tensor parallelism |
+| **Cloud** | 1× H100 | 80 GB | Fastest inference |
+
+### MedGemma 4B (lightweight — `google/medgemma-4b-it`)
+
+| Setup | GPU | VRAM | Notes |
+|-------|-----|------|-------|
+| **Recommended** | 1× A10G | 24 GB | Cost-effective cloud GPU |
+| **Consumer** | 1× RTX 4090 | 24 GB | Works for development |
+| **Minimum** | 1× RTX 3090 | 24 GB | Tight fit, reduce context |
+| **Budget** | Any NVIDIA GPU | 12+ GB | Use `--max-model-len 2048` |
+
+### Switching to MedGemma 4B
+
+If you lack the VRAM for 27B, switch to 4B by updating `.env`:
+
+```bash
+MEDGEMMA_MODEL=google/medgemma-4b-it
+```
+
+And update the vLLM command in `docker-compose.yml`:
+
+```yaml
+command: >
+  --model google/medgemma-4b-it
+  --served-model-name medgemma-4b
+  --host 0.0.0.0
+  --port 8080
+  --max-model-len 8192
+  --gpu-memory-utilization 0.90
+  --disable-log-requests
+  --trust-remote-code
+```
+
+### Non-Docker Start (for development)
+
+```bash
+# Set HF_TOKEN first, then:
+bash scripts/start_vllm.sh
+```
+
+---
+
+## ☁️ Vertex AI (No GPU Required)
+
+For teams without GPU access, AIRA supports MedGemma via **Vertex AI Model Garden**.
+
+### Setup
+
+1. Deploy MedGemma on [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/model-garden)
+2. Note the **Endpoint ID**
+3. Configure `.env`:
+
+```bash
+USE_VERTEX=true
+GCP_PROJECT_ID=your-project-id
+GCP_LOCATION=us-central1
+VERTEX_ENDPOINT_ID=your-endpoint-id
+```
+
+4. Authenticate:
+
+```bash
+gcloud auth application-default login
+```
+
+The Vertex AI service (`vertex_medgemma.py`) is a drop-in replacement with the same interface — no code changes needed.
+
+---
+
+## Environment Variables Reference
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HF_TOKEN` | — | Hugging Face access token (required) |
+| `MEDGEMMA_MODEL` | `medgemma-27b` | Served model name |
+| `MEDGEMMA_BASE_URL` | `http://localhost:8080/v1` | vLLM API endpoint |
+| `CHROMA_COLLECTION` | `medical_journals` | ChromaDB collection name |
+| `EMBEDDING_MODEL` | `allenai/specter2` | Embedding model for RAG |
+| `USE_VERTEX` | `false` | Use Vertex AI instead of local vLLM |
+| `GCP_PROJECT_ID` | — | Google Cloud project (Vertex AI only) |
+| `VERTEX_ENDPOINT_ID` | — | Vertex AI endpoint (Vertex AI only) |
+
+---
+
+## Development
+
+```bash
+# Frontend (Next.js)
+pnpm install
+pnpm dev
+
+# Backend (FastAPI)
+cd backend
+uv sync
+uv run uvicorn main:app --reload --port 8080
+```
+
+## License
+
+This project is for research and educational purposes only. MedGemma is subject to Google's model license terms.
