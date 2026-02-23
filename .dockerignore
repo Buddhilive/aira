@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.venv
+__pycache__
+*.pyc
+backend/.venv
+backend/__pycache__
+dev.db
+.env
+.env.*
+!.env.example
+chroma_data
