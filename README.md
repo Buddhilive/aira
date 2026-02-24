@@ -5,10 +5,12 @@
 ## Architecture
 
 ```
-Next.js Frontend → FastAPI Backend → LangGraph RAG Agent → vLLM (MedGemma)
-                                   ↘ ChromaDB (embeddings)
-                                   ↘ Celery + Redis (async crawling)
+Next.js Frontend → FastAPI Backend → LangGraph RAG Agent → llama-cpp-python (GGUF)
+                                   ↘ ChromaDB (embeddings, local disk)
+                                   ↘ SQLite job queue (async crawling)
 ```
+
+Designed for **edge devices** — runs entirely as a single process with no external services (no Docker, no Redis, no GPU server).
 
 ---
 
@@ -20,118 +22,85 @@ Next.js Frontend → FastAPI Backend → LangGraph RAG Agent → vLLM (MedGemma)
 git clone https://github.com/Buddhilive/aira.git
 cd aira
 cp .env.example .env
-# Edit .env with your HF_TOKEN (see below)
+# Edit .env — set MODEL_PATH to your GGUF file location
 ```
 
-### 2. Start with Docker Compose
+### 2. Download a GGUF Model
+
+Download a quantised MedGemma model (e.g. from [unsloth/medgemma-1.5-4b-it-GGUF](https://huggingface.co/unsloth/medgemma-1.5-4b-it-GGUF)):
 
 ```bash
-docker compose up -d
+mkdir -p backend/models
+# Download the Q3_K_S variant (~2 GB)
+huggingface-cli download unsloth/medgemma-1.5-4b-it-GGUF \
+  medgemma-1.5-4b-it-Q3_K_S.gguf \
+  --local-dir backend/models
 ```
 
-This starts: **Next.js** (`:3030`), **FastAPI** (`:8888`), **vLLM/MedGemma** (`:8080` internal), **ChromaDB**, **Redis**, **Celery worker**.
-
-### 3. Verify MedGemma
+### 3. Start the Backend
 
 ```bash
-python scripts/test_medgemma.py
+cd backend
+uv sync
+uv run uvicorn main:app --reload --port 8888
+```
+
+### 4. Start the Frontend
+
+```bash
+pnpm install
+pnpm dev
+```
+
+Open [http://localhost:3030](http://localhost:3030).
+
+### 5. Populate the Knowledge Base
+
+Trigger a full crawl of all 10 medical journal sources:
+
+```bash
+curl -X POST http://localhost:8888/ingest/all
+```
+
+Monitor progress:
+
+```bash
+curl http://localhost:8888/ingest/status/{job_id}
 ```
 
 ---
 
-## 🔑 Hugging Face Access Setup
+## Hugging Face Access Setup
 
 MedGemma is a **gated model** — you need to request access before downloading.
 
-### Step 1: Request Model Access
-
-1. Go to [google/medgemma-27b-it](https://huggingface.co/google/medgemma-27b-it) on Hugging Face
+1. Go to [google/medgemma-4b-it](https://huggingface.co/google/medgemma-4b-it) on Hugging Face
 2. Click **"Request access"** and fill out the form
-3. Wait for approval (usually automatic, may take a few hours)
-
-> **Alternative (lower VRAM):** Request access to [google/medgemma-4b-it](https://huggingface.co/google/medgemma-4b-it) for the 4B variant.
-
-### Step 2: Create a Hugging Face Token
-
-1. Go to [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
-2. Click **"New token"** → select **"Read"** access
-3. Copy the token (starts with `hf_`)
-
-### Step 3: Set `HF_TOKEN`
-
-Add your token to `.env`:
-
-```bash
-HF_TOKEN=hf_your_token_here
-```
-
-Or export it directly:
-
-```bash
-export HF_TOKEN=hf_your_token_here
-```
+3. Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) with **Read** access
+4. Add to `.env`: `HF_TOKEN=hf_your_token_here`
 
 ---
 
-## 🖥️ GPU Requirements
+## Hardware Requirements
 
-### MedGemma 27B (default — `medgemma-1.5-4b-it`)
+AIRA is optimised for edge devices using quantised GGUF models:
 
-| Setup | GPU | VRAM | Notes |
-|-------|-----|------|-------|
-| **Recommended** | 1× A100 | 80 GB | Best single-GPU option |
-| **Alternative** | 2× A6000 | 2× 48 GB | Multi-GPU with tensor parallelism |
-| **Cloud** | 1× H100 | 80 GB | Fastest inference |
+| Quantisation | RAM Required | Quality | Notes |
+|-------------|-------------|---------|-------|
+| **Q3_K_S** | ~2 GB | Good | Smallest, fastest |
+| **Q4_K_M** | ~3 GB | Better | Recommended balance |
+| **Q5_K_M** | ~4 GB | Best | Higher quality |
 
-### MedGemma 4B (lightweight — `medgemma-1.5-4b-it`)
+Additional memory: ~500 MB for embedding model (SPECTER2) + ChromaDB.
 
-| Setup | GPU | VRAM | Notes |
-|-------|-----|------|-------|
-| **Recommended** | 1× A10G | 24 GB | Cost-effective cloud GPU |
-| **Consumer** | 1× RTX 4090 | 24 GB | Works for development |
-| **Minimum** | 1× RTX 3090 | 24 GB | Tight fit, reduce context |
-| **Budget** | Any NVIDIA GPU | 12+ GB | Use `--max-model-len 2048` |
-
-### Switching to MedGemma 4B
-
-If you lack the VRAM for 27B, switch to 4B by updating `.env`:
-
-```bash
-MEDGEMMA_MODEL=medgemma-1.5-4b-it
-```
-
-And update the vLLM command in `docker-compose.yml`:
-
-```yaml
-command: >
-  --model medgemma-1.5-4b-it
-  --served-model-name medgemma-1.5-4b-it
-  --host 0.0.0.0
-  --port 8080
-  --max-model-len 8192
-  --gpu-memory-utilization 0.90
-  --disable-log-requests
-  --trust-remote-code
-```
-
-### Non-Docker Start (for development)
-
-```bash
-# Set HF_TOKEN first, then:
-bash scripts/start_vllm.sh
-```
+**Minimum:** 8 GB RAM total, any modern CPU.
+**GPU offload (optional):** Set `N_GPU_LAYERS` in `.env` to offload layers to GPU.
 
 ---
 
-## ☁️ Vertex AI (No GPU Required)
+## Vertex AI (Cloud Alternative)
 
-For teams without GPU access, AIRA supports MedGemma via **Vertex AI Model Garden**.
-
-### Setup
-
-1. Deploy MedGemma on [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/model-garden)
-2. Note the **Endpoint ID**
-3. Configure `.env`:
+For teams without local compute, AIRA supports MedGemma via **Vertex AI Model Garden**.
 
 ```bash
 USE_VERTEX=true
@@ -140,13 +109,7 @@ GCP_LOCATION=us-central1
 VERTEX_ENDPOINT_ID=your-endpoint-id
 ```
 
-4. Authenticate:
-
-```bash
-gcloud auth application-default login
-```
-
-The Vertex AI service (`vertex_medgemma.py`) is a drop-in replacement with the same interface — no code changes needed.
+Authenticate with `gcloud auth application-default login`.
 
 ---
 
@@ -154,12 +117,17 @@ The Vertex AI service (`vertex_medgemma.py`) is a drop-in replacement with the s
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HF_TOKEN` | — | Hugging Face access token (required) |
-| `MEDGEMMA_MODEL` | `medgemma-27b` | Served model name |
-| `MEDGEMMA_BASE_URL` | `http://localhost:8080/v1` | vLLM API endpoint |
+| `HF_TOKEN` | — | Hugging Face access token |
+| `MODEL_PATH` | `./models/medgemma-1.5-4b-it-Q3_K_S.gguf` | Path to GGUF model file |
+| `N_CTX` | `4096` | Context window size |
+| `N_GPU_LAYERS` | `0` | GPU layers to offload (0 = CPU only) |
+| `N_THREADS` | `4` | CPU threads for inference |
+| `MODEL_NAME` | `medgemma-1.5-4b-it` | Display name for /v1/models |
+| `CHROMA_PERSIST_DIR` | `./chroma_data` | ChromaDB storage directory |
 | `CHROMA_COLLECTION` | `medical_journals` | ChromaDB collection name |
+| `JOBS_DB_PATH` | `./data/jobs.db` | SQLite job queue database |
 | `EMBEDDING_MODEL` | `allenai/specter2` | Embedding model for RAG |
-| `USE_VERTEX` | `false` | Use Vertex AI instead of local vLLM |
+| `USE_VERTEX` | `false` | Use Vertex AI instead of local GGUF |
 | `GCP_PROJECT_ID` | — | Google Cloud project (Vertex AI only) |
 | `VERTEX_ENDPOINT_ID` | — | Vertex AI endpoint (Vertex AI only) |
 

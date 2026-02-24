@@ -12,19 +12,19 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # vLLM / MedGemma
-    medgemma_base_url: str = "http://localhost:8880/v1"
-    medgemma_api_key: str = "EMPTY"
-    medgemma_model: str = "google/medgemma-1.5-4b-it"
+    # Local LLM (llama-cpp-python GGUF)
+    model_path: str = "./models/medgemma-1.5-4b-it-Q3_K_S.gguf"
+    n_ctx: int = 4096
+    n_gpu_layers: int = 0
+    n_threads: int = 4
+    model_name: str = "medgemma-1.5-4b-it"
 
     # ChromaDB
     chroma_persist_dir: str = "./chroma_data"
     chroma_collection: str = "medical_journals"
 
-    # Redis / Celery
-    redis_url: str = "redis://localhost:6779"
-    celery_broker_url: str = "redis://localhost:6779/0"
-    celery_result_backend: str = "redis://localhost:6779/1"
+    # SQLite job queue (replaces Redis/Celery)
+    jobs_db_path: str = "./data/jobs.db"
 
     # Embeddings
     embedding_model: str = "allenai/specter2"
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # NCBI E-utilities (optional — enables higher rate limits for PMC crawl)
     ncbi_api_key: str = ""
 
-    # Vertex AI (alternative to local vLLM — set use_vertex=true to activate)
+    # Vertex AI (alternative cloud provider — set use_vertex=true to activate)
     use_vertex: bool = False
     gcp_project_id: str = ""
     gcp_location: str = "us-central1"

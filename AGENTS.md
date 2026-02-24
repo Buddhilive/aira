@@ -2,11 +2,12 @@ Stack:
   Frontend  → Next.js 16 (App Router) + Vercel AI SDK v6 + @ai-sdk/langchain + OpenAI SDK (custom base URL)
   UI        → assistant-ui (Vercel AI Elements) + Tailwind CSS + shadcn/ui
   Agent     → LangGraph.js (frontend) calling FastAPI backend via streaming
-  Backend   → FastAPI + LangGraph (Python) + Crawl4AI + ChromaDB + vLLM (OpenAI-compatible)
-  LLM       → MedGemma 1.5 4B (Huggingface) served via vLLM → OpenAI-compatible /v1/chat/completions
-  Embeddings→ sentence-transformers (BioLORD or PubMedBERT) via FastAPI
-  Vector DB → ChromaDB (persistent, self-hosted)
-  Crawling  → Crawl4AI (async, scheduled) for top 10 OA journals
+  Backend   → FastAPI + LangGraph (Python) + Crawl4AI + ChromaDB + llama-cpp-python (GGUF)
+  LLM       → MedGemma 1.5 4B (GGUF Q3_K_S) via llama-cpp-python (local CPU/GPU)
+  Embeddings→ sentence-transformers (SPECTER2) via FastAPI
+  Vector DB → ChromaDB (persistent, local disk)
+  Task Queue→ SQLite + asyncio background worker (no Redis/Celery)
+  Crawling  → Crawl4AI (async, on-demand + background jobs) for top 10 OA journals
 
 Top 10 Open Access Medical Journals to crawl:
   1. PLOS Medicine             → plos.org/medicine

@@ -1,28 +1,22 @@
-.PHONY: setup crawl dev test build up logs
+.PHONY: setup crawl dev backend test
 
 # Install all dependencies
 setup:
 	pnpm install
-	pip install -r backend/requirements.txt
+	cd backend && uv sync
 
 # Trigger full journal crawl via API
 crawl:
-	curl -X POST http://localhost:8888/ingest/crawl
+	curl -X POST http://localhost:8888/ingest/all
 
-# Start all services in dev mode
+# Start frontend in dev mode
 dev:
-	npm run dev
+	pnpm dev
+
+# Start backend in dev mode
+backend:
+	cd backend && uv run uvicorn main:app --reload --port 8888
 
 # Run pytest
 test:
 	pytest tests/test_e2e.py
-
-# Docker Compose commands
-build:
-	docker compose build
-
-up:
-	docker compose up -d
-
-logs:
-	docker compose logs -f

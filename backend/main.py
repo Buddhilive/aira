@@ -10,7 +10,6 @@ import logging
 import time
 from contextlib import asynccontextmanager
 
-import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -76,32 +75,35 @@ async def lifespan(app: FastAPI):
         logger.warning("✗ ChromaDB connection failed: %s", exc)
         logger.warning("  The app will start but RAG retrieval may fail.")
 
-    # 3. Verify vLLM health check
+    # 3. Load GGUF model
     try:
-        async with httpx.AsyncClient(timeout=10.0) as http_client:
-            resp = await http_client.get(f"{settings.medgemma_base_url}/models")
-            if resp.status_code == 200:
-                models = resp.json().get("data", [])
-                model_ids = [m.get("id", "unknown") for m in models]
-                logger.info("✓ vLLM endpoint healthy, models: %s", model_ids)
-            else:
-                logger.warning(
-                    "✗ vLLM health check returned HTTP %d", resp.status_code
-                )
+        from services.medgemma import get_model
+
+        get_model()
+        logger.info("✓ GGUF model loaded: %s", settings.model_path)
     except Exception as exc:
-        logger.warning("✗ vLLM endpoint unreachable: %s", exc)
+        logger.warning("✗ GGUF model load failed: %s", exc)
         logger.warning("  The app will start but LLM generation will fail.")
+
+    # 4. Initialise SQLite job queue + background worker
+    from services.job_queue import start_worker
+
+    await start_worker()
+    logger.info("✓ Background job worker started")
 
     logger.info("─" * 60)
     logger.info("AIRA Backend ready at http://0.0.0.0:8888")
     logger.info("  Frontend URL: %s", settings.frontend_url)
-    logger.info("  MedGemma:     %s (%s)", settings.medgemma_base_url, settings.medgemma_model)
+    logger.info("  Model:        %s", settings.model_path)
     logger.info("  ChromaDB:     %s", settings.chroma_persist_dir)
     logger.info("─" * 60)
 
     yield
 
     # ── Shutdown ─────────────────────────────────────────────────────
+    from services.job_queue import stop_worker
+
+    await stop_worker()
     logger.info("AIRA Backend shutting down.")
 
 

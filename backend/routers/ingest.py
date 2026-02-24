@@ -5,12 +5,13 @@ checking task status, and querying ChromaDB collection stats.
 Endpoints:
     POST /ingest/all              — trigger full crawl (all journals)
     POST /ingest/{journal_key}    — trigger single journal crawl
-    GET  /ingest/status/{job_id}  — check Celery task status
+    GET  /ingest/status/{job_id}  — check job status
     GET  /ingest/stats            — ChromaDB collection statistics
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -56,16 +57,16 @@ async def trigger_full_crawl():
     """
     Trigger a full crawl of all 10 journal sources.
 
-    The crawl runs asynchronously via Celery. Use the returned ``job_id``
-    with ``GET /ingest/status/{job_id}`` to monitor progress.
+    The crawl runs asynchronously via a background worker. Use the returned
+    ``job_id`` with ``GET /ingest/status/{job_id}`` to monitor progress.
     """
     try:
-        from tasks.crawl_tasks import run_full_crawl_task
+        from services.job_queue import create_job
 
-        task = run_full_crawl_task.delay()
-        logger.info("Full crawl task queued: %s", task.id)
+        job_id = await create_job("full_crawl")
+        logger.info("Full crawl job queued: %s", job_id)
         return TaskResponse(
-            job_id=task.id,
+            job_id=job_id,
             status="PENDING",
             message="Full journal crawl queued for all sources.",
         )
@@ -73,10 +74,7 @@ async def trigger_full_crawl():
         logger.error("Failed to queue full crawl: %s", exc)
         raise HTTPException(
             status_code=503,
-            detail=(
-                "Failed to queue full crawl job. "
-                f"Is Redis running? Error: {exc}"
-            ),
+            detail=f"Failed to queue full crawl job. Error: {exc}",
         )
 
 
@@ -104,24 +102,27 @@ async def trigger_journal_crawl(journal_key: str):
         )
 
     try:
-        from tasks.crawl_tasks import run_journal_crawl_task
+        from services.job_queue import create_job
 
-        task = run_journal_crawl_task.delay(source_key=journal_key)
-        journal_name = JOURNAL_SOURCES[journal_key].get("journal_name", journal_key)
-        logger.info("Journal crawl queued for '%s': %s", journal_key, task.id)
+        job_id = await create_job(
+            "journal_crawl", params={"source_key": journal_key}
+        )
+        journal_name = JOURNAL_SOURCES[journal_key].get(
+            "journal_name", journal_key
+        )
+        logger.info("Journal crawl queued for '%s': %s", journal_key, job_id)
         return TaskResponse(
-            job_id=task.id,
+            job_id=job_id,
             status="PENDING",
             message=f"Crawl queued for {journal_name}.",
         )
     except Exception as exc:
-        logger.error("Failed to queue journal crawl for '%s': %s", journal_key, exc)
+        logger.error(
+            "Failed to queue journal crawl for '%s': %s", journal_key, exc
+        )
         raise HTTPException(
             status_code=503,
-            detail=(
-                f"Failed to queue crawl job for '{journal_key}'. "
-                f"Is Redis running? Error: {exc}"
-            ),
+            detail=f"Failed to queue crawl job for '{journal_key}'. Error: {exc}",
         )
 
 
@@ -131,40 +132,39 @@ async def trigger_journal_crawl(journal_key: str):
 @router.get("/status/{job_id}", response_model=TaskStatusResponse)
 async def get_task_status(job_id: str):
     """
-    Check the status of a crawl or embed Celery task.
+    Check the status of a crawl/embed background job.
 
-    Returns the task status and, if complete, the full result payload.
+    Returns the job status and, if complete, the full result payload.
     """
     try:
-        from tasks.crawl_tasks import celery_app
+        from services.job_queue import get_job
 
-        result = celery_app.AsyncResult(job_id)
-        response = TaskStatusResponse(
+        job = await get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+        result = None
+        if job["result_json"]:
+            try:
+                result = json.loads(job["result_json"])
+            except (json.JSONDecodeError, TypeError):
+                result = {"output": str(job["result_json"])}
+        elif job["error"]:
+            result = {"error": job["error"]}
+
+        return TaskStatusResponse(
             job_id=job_id,
-            status=result.status,
-            result=None,
+            status=job["status"].upper(),
+            result=result,
         )
 
-        if result.ready():
-            try:
-                if result.successful():
-                    response.result = (
-                        result.result
-                        if isinstance(result.result, dict)
-                        else {"output": str(result.result)}
-                    )
-                else:
-                    response.result = {"error": str(result.result)}
-            except Exception:
-                response.result = {"error": "Could not serialize result"}
-
-        return response
-
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.error("Failed to check task status for %s: %s", job_id, exc)
+        logger.error("Failed to check job status for %s: %s", job_id, exc)
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to check task status: {exc}",
+            detail=f"Failed to check job status: {exc}",
         )
 
 
