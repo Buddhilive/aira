@@ -2,7 +2,7 @@
 Database models for web crawling data storage.
 """
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, JSON
+from sqlalchemy import Column, Integer, String, Text, DateTime, JSON, Boolean
 from sqlalchemy.sql import func
 from db.database import Base
 
@@ -24,6 +24,9 @@ class CrawlData(Base):
             - status_code: HTTP status code
             - error_message: If crawl had issues
         created_at: Timestamp with timezone (auto-generated)
+        is_embedded: Boolean flag indicating if embeddings have been generated
+        embedded_at: Timestamp when embeddings were generated (nullable)
+        embedding_chunk_count: Number of chunks embedded (nullable)
     """
 
     __tablename__ = "crawl_data"
@@ -46,6 +49,11 @@ class CrawlData(Base):
     created_at = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+    # Embedding status tracking
+    is_embedded = Column(Boolean, default=False, nullable=False, index=True)
+    embedded_at = Column(DateTime(timezone=True), nullable=True)
+    embedding_chunk_count = Column(Integer, nullable=True)
 
     def __repr__(self):
         return f"<CrawlData(id={self.id}, url={self.url[:50]})>"
