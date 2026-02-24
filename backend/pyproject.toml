@@ -5,6 +5,11 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "aiosqlite>=0.22.1",
+    "crawl4ai>=0.8.0",
     "fastapi>=0.129.2",
+    "packaging>=26.0",
+    "sqlalchemy>=2.0.46",
+    "sse-starlette>=3.2.0",
     "uvicorn[standard]>=0.41.0",
 ]

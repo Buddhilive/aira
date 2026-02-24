@@ -1,6 +1,46 @@
+import asyncio
+import sys
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
-app = FastAPI(title="Aira Backend")
+from db.database import init_db
+from api.crawler import router as crawler_router
+from services.task_manager import task_manager, TaskStatus
+
+# Set Windows event loop policy for subprocess support
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Application lifespan manager.
+
+    Handles startup and shutdown events:
+    - Startup: Initialize database tables
+    - Shutdown: Cancel running crawl tasks
+    """
+    # Startup
+    print("Initializing database...")
+    await init_db()
+    print("Database initialized successfully")
+
+    yield
+
+    # Shutdown
+    print("Shutting down...")
+    # Cancel all running tasks
+    for task_id, task_info in task_manager._tasks.items():
+        if task_info.status in [TaskStatus.PENDING, TaskStatus.RUNNING]:
+            await task_manager.cancel_task(task_id)
+    print("Shutdown complete")
+
+
+app = FastAPI(title="Aira Backend", lifespan=lifespan)
+
+# Include routers
+app.include_router(crawler_router)
 
 
 @app.get("/")
