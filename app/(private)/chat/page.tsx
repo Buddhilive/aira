@@ -341,7 +341,7 @@ const AttachmentItem = ({
     attachment,
     onRemove,
 }: {
-    attachment: { id: string; name: string; type: string; url: string };
+    attachment: any;
     onRemove: (id: string) => void;
 }) => {
     const handleRemove = useCallback(() => {
@@ -487,240 +487,240 @@ export default function ChatPage() {
         (content: string) => {
             const userMessage: MessageType = {
                 from: "user",
-                key: \`user-\${Date.now()}\`,
-        versions: [
-          {
-            content,
-            id: \`user-\${Date.now()}\`,
-          },
-        ],
-      };
+                key: `user-${Date.now()}`,
+                versions: [
+                    {
+                        content,
+                        id: `user-${Date.now()}`,
+                    },
+                ],
+            };
 
-      setMessages((prev) => [...prev, userMessage]);
+            setMessages((prev) => [...prev, userMessage]);
 
-      setTimeout(() => {
-        const assistantMessageId = \`assistant-\${Date.now()}\`;
-        const randomResponse =
-          mockResponses[Math.floor(Math.random() * mockResponses.length)];
-        const assistantMessage: MessageType = {
-          from: "assistant",
-          key: \`assistant-\${Date.now()}\`,
-          versions: [
-            {
-              content: "",
-              id: assistantMessageId,
-            },
-          ],
-        };
+            setTimeout(() => {
+                const assistantMessageId = `assistant-${Date.now()}`;
+                const randomResponse =
+                    mockResponses[Math.floor(Math.random() * mockResponses.length)];
+                const assistantMessage: MessageType = {
+                    from: "assistant",
+                    key: `assistant-${Date.now()}`,
+                    versions: [
+                        {
+                            content: "",
+                            id: assistantMessageId,
+                        },
+                    ],
+                };
 
-        setMessages((prev) => [...prev, assistantMessage]);
-        streamResponse(assistantMessageId, randomResponse);
-      }, 500);
-    },
-    [streamResponse]
-  );
+                setMessages((prev) => [...prev, assistantMessage]);
+                streamResponse(assistantMessageId, randomResponse);
+            }, 500);
+        },
+        [streamResponse]
+    );
 
-  const handleSubmit = useCallback(
-    (message: PromptInputMessage) => {
-      const hasText = Boolean(message.text);
-      const hasAttachments = Boolean(message.files?.length);
+    const handleSubmit = useCallback(
+        (message: PromptInputMessage) => {
+            const hasText = Boolean(message.text);
+            const hasAttachments = Boolean(message.files?.length);
 
-      if (!(hasText || hasAttachments)) {
-        return;
-      }
+            if (!(hasText || hasAttachments)) {
+                return;
+            }
 
-      setStatus("submitted");
+            setStatus("submitted");
 
-      if (message.files?.length) {
-        toast.success("Files attached", {
-          description: \`\${message.files.length} file(s) attached to message\`,
-        });
-      }
+            if (message.files?.length) {
+                toast.success("Files attached", {
+                    description: `${message.files.length} file(s) attached to message`,
+                });
+            }
 
-      addUserMessage(message.text || "Sent with attachments");
-      setText("");
-    },
-    [addUserMessage]
-  );
+            addUserMessage(message.text || "Sent with attachments");
+            setText("");
+        },
+        [addUserMessage]
+    );
 
-  const handleSuggestionClick = useCallback(
-    (suggestion: string) => {
-      setStatus("submitted");
-      addUserMessage(suggestion);
-    },
-    [addUserMessage]
-  );
+    const handleSuggestionClick = useCallback(
+        (suggestion: string) => {
+            setStatus("submitted");
+            addUserMessage(suggestion);
+        },
+        [addUserMessage]
+    );
 
-  const handleTranscriptionChange = useCallback((transcript: string) => {
-    setText((prev) => (prev ? \`\${prev} \${transcript}\` : transcript));
-  }, []);
+    const handleTranscriptionChange = useCallback((transcript: string) => {
+        setText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    }, []);
 
-  const handleTextChange = useCallback(
-    (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setText(event.target.value);
-    },
-    []
-  );
+    const handleTextChange = useCallback(
+        (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+            setText(event.target.value);
+        },
+        []
+    );
 
-  const toggleWebSearch = useCallback(() => {
-    setUseWebSearch((prev) => !prev);
-  }, []);
+    const toggleWebSearch = useCallback(() => {
+        setUseWebSearch((prev) => !prev);
+    }, []);
 
-  const handleModelSelect = useCallback((modelId: string) => {
-    setModel(modelId);
-    setModelSelectorOpen(false);
-  }, []);
+    const handleModelSelect = useCallback((modelId: string) => {
+        setModel(modelId);
+        setModelSelectorOpen(false);
+    }, []);
 
-  const isSubmitDisabled = useMemo(
-    () => !(text.trim() || status) || status === "streaming",
-    [text, status]
-  );
+    const isSubmitDisabled = useMemo(
+        () => !(text.trim() || status) || status === "streaming",
+        [text, status]
+    );
 
-  return (
-    <div className="relative flex size-full flex-col divide-y overflow-hidden">
-      <Conversation>
-        <ConversationContent>
-          {messages.map(({ versions, ...message }) => (
-            <MessageBranch defaultBranch={0} key={message.key}>
-              <MessageBranchContent>
-                {versions.map((version) => (
-                  <Message
-                    from={message.from}
-                    key={\`\${message.key}-\${version.id}\`}
-                  >
-                    <div>
-                      {message.sources?.length && (
-                        <Sources>
-                          <SourcesTrigger count={message.sources.length} />
-                          <SourcesContent>
-                            {message.sources.map((source) => (
-                              <Source
-                                href={source.href}
-                                key={source.href}
-                                title={source.title}
-                              />
-                            ))}
-                          </SourcesContent>
-                        </Sources>
-                      )}
+    return (
+        <div className="flex h-[calc(100vh-80px)] flex-col divide-y overflow-hidden">
+            <Conversation>
+                <ConversationContent>
+                    {messages.map(({ versions, ...message }) => (
+                        <MessageBranch defaultBranch={0} key={message.key}>
+                            <MessageBranchContent>
+                                {versions.map((version) => (
+                                    <Message
+                                        from={message.from}
+                                        key={`${message.key}-${version.id}`}
+                                    >
+                                        <div>
+                                            {message.sources?.length && (
+                                                <Sources>
+                                                    <SourcesTrigger count={message.sources.length} />
+                                                    <SourcesContent>
+                                                        {message.sources.map((source) => (
+                                                            <Source
+                                                                href={source.href}
+                                                                key={source.href}
+                                                                title={source.title}
+                                                            />
+                                                        ))}
+                                                    </SourcesContent>
+                                                </Sources>
+                                            )}
 
-                      {message.reasoning && (
-                        <Reasoning duration={message.reasoning.duration}>
-                          <ReasoningTrigger />
-                          <ReasoningContent>
-                            {message.reasoning.content}
-                          </ReasoningContent>
-                        </Reasoning>
-                      )}
+                                            {message.reasoning && (
+                                                <Reasoning duration={message.reasoning.duration}>
+                                                    <ReasoningTrigger />
+                                                    <ReasoningContent>
+                                                        {message.reasoning.content}
+                                                    </ReasoningContent>
+                                                </Reasoning>
+                                            )}
 
-                      <MessageContent>
-                        <MessageResponse>{version.content}</MessageResponse>
-                      </MessageContent>
-                    </div>
-                  </Message>
-                ))}
-              </MessageBranchContent>
-              {versions.length > 1 && (
-                <MessageBranchSelector>
-                  <MessageBranchPrevious />
-                  <MessageBranchPage />
-                  <MessageBranchNext />
-                </MessageBranchSelector>
-              )}
-            </MessageBranch>
-          ))}
-        </ConversationContent>
-        <ConversationScrollButton />
-      </Conversation>
-      <div className="grid shrink-0 gap-4 pt-4">
-        <Suggestions className="px-4">
-          {suggestions.map((suggestion) => (
-            <SuggestionItem
-              key={suggestion}
-              onClick={handleSuggestionClick}
-              suggestion={suggestion}
-            />
-          ))}
-        </Suggestions>
-        <div className="w-full px-4 pb-4">
-          <PromptInput globalDrop multiple onSubmit={handleSubmit}>
-            <PromptInputHeader>
-              <PromptInputAttachmentsDisplay />
-            </PromptInputHeader>
-            <PromptInputBody>
-              <PromptInputTextarea onChange={handleTextChange} value={text} />
-            </PromptInputBody>
-            <PromptInputFooter>
-              <PromptInputTools>
-                <PromptInputActionMenu>
-                  <PromptInputActionMenuTrigger />
-                  <PromptInputActionMenuContent>
-                    <PromptInputActionAddAttachments />
-                  </PromptInputActionMenuContent>
-                </PromptInputActionMenu>
-                <SpeechInput
-                  className="shrink-0"
-                  onTranscriptionChange={handleTranscriptionChange}
-                  size="icon-sm"
-                  variant="ghost"
-                />
-                <PromptInputButton
-                  onClick={toggleWebSearch}
-                  variant={useWebSearch ? "default" : "ghost"}
-                >
-                  <GlobeIcon size={16} />
-                  <span>Search</span>
-                </PromptInputButton>
-
-                <ModelSelector
-                  onOpenChange={setModelSelectorOpen}
-                  open={modelSelectorOpen}
-                >
-                  <ModelSelectorTrigger asChild>
-                    <PromptInputButton>
-                      {selectedModelData?.chefSlug && (
-                        <ModelSelectorLogo
-                          provider={selectedModelData.chefSlug}
+                                            <MessageContent>
+                                                <MessageResponse>{version.content}</MessageResponse>
+                                            </MessageContent>
+                                        </div>
+                                    </Message>
+                                ))}
+                            </MessageBranchContent>
+                            {versions.length > 1 && (
+                                <MessageBranchSelector>
+                                    <MessageBranchPrevious />
+                                    <MessageBranchPage />
+                                    <MessageBranchNext />
+                                </MessageBranchSelector>
+                            )}
+                        </MessageBranch>
+                    ))}
+                </ConversationContent>
+                <ConversationScrollButton />
+            </Conversation>
+            <div className="grid shrink-0 gap-4 pt-4">
+                <Suggestions className="px-4">
+                    {suggestions.map((suggestion) => (
+                        <SuggestionItem
+                            key={suggestion}
+                            onClick={handleSuggestionClick}
+                            suggestion={suggestion}
                         />
-                      )}
-                      {selectedModelData?.name && (
-                        <ModelSelectorName>
-                          {selectedModelData.name}
-                        </ModelSelectorName>
-                      )}
-                    </PromptInputButton>
-                  </ModelSelectorTrigger>
-                  <ModelSelectorContent>
-                    <ModelSelectorInput placeholder="Search models..." />
-                    <ModelSelectorList>
-                      <ModelSelectorEmpty>No models found.</ModelSelectorEmpty>
-                      {chefs.map((chef) => (
-                        <ModelSelectorGroup heading={chef} key={chef}>
-                          {models
-                            .filter((m) => m.chef === chef)
-                            .map((m) => (
-                              <ModelItem
-                                isSelected={model === m.id}
-                                key={m.id}
-                                m={m}
-                                onSelect={handleModelSelect}
-                              />
-                            ))}
-                        </ModelSelectorGroup>
-                      ))}
-                    </ModelSelectorList>
-                  </ModelSelectorContent>
-                </ModelSelector>
-              </PromptInputTools>
+                    ))}
+                </Suggestions>
+                <div className="w-full px-4 pb-4">
+                    <PromptInput globalDrop multiple onSubmit={handleSubmit}>
+                        <PromptInputHeader>
+                            <PromptInputAttachmentsDisplay />
+                        </PromptInputHeader>
+                        <PromptInputBody>
+                            <PromptInputTextarea onChange={handleTextChange} value={text} />
+                        </PromptInputBody>
+                        <PromptInputFooter>
+                            <PromptInputTools>
+                                <PromptInputActionMenu>
+                                    <PromptInputActionMenuTrigger />
+                                    <PromptInputActionMenuContent>
+                                        <PromptInputActionAddAttachments />
+                                    </PromptInputActionMenuContent>
+                                </PromptInputActionMenu>
+                                <SpeechInput
+                                    className="shrink-0"
+                                    onTranscriptionChange={handleTranscriptionChange}
+                                    size="icon-sm"
+                                    variant="ghost"
+                                />
+                                <PromptInputButton
+                                    onClick={toggleWebSearch}
+                                    variant={useWebSearch ? "default" : "ghost"}
+                                >
+                                    <GlobeIcon size={16} />
+                                    <span>Search</span>
+                                </PromptInputButton>
 
-              <PromptInputSubmit
-                disabled={isSubmitDisabled}
-                status={status}
-              />
-            </PromptInputFooter>
-          </PromptInput>
-        </div>
-      </div>
-    </div>
-  );
+                                <ModelSelector
+                                    onOpenChange={setModelSelectorOpen}
+                                    open={modelSelectorOpen}
+                                >
+                                    <ModelSelectorTrigger asChild>
+                                        <PromptInputButton>
+                                            {selectedModelData?.chefSlug && (
+                                                <ModelSelectorLogo
+                                                    provider={selectedModelData.chefSlug}
+                                                />
+                                            )}
+                                            {selectedModelData?.name && (
+                                                <ModelSelectorName>
+                                                    {selectedModelData.name}
+                                                </ModelSelectorName>
+                                            )}
+                                        </PromptInputButton>
+                                    </ModelSelectorTrigger>
+                                    <ModelSelectorContent>
+                                        <ModelSelectorInput placeholder="Search models..." />
+                                        <ModelSelectorList>
+                                            <ModelSelectorEmpty>No models found.</ModelSelectorEmpty>
+                                            {chefs.map((chef) => (
+                                                <ModelSelectorGroup heading={chef} key={chef}>
+                                                    {models
+                                                        .filter((m) => m.chef === chef)
+                                                        .map((m) => (
+                                                            <ModelItem
+                                                                isSelected={model === m.id}
+                                                                key={m.id}
+                                                                m={m}
+                                                                onSelect={handleModelSelect}
+                                                            />
+                                                        ))}
+                                                </ModelSelectorGroup>
+                                            ))}
+                                        </ModelSelectorList>
+                                    </ModelSelectorContent>
+                                </ModelSelector>
+                            </PromptInputTools>
+
+                            <PromptInputSubmit
+                                disabled={isSubmitDisabled}
+                                status={status}
+                            />
+                        </PromptInputFooter>
+                    </PromptInput>
+                </div>
+            </div>
+        </div >
+    );
 }
