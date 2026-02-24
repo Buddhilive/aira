@@ -1,183 +1,96 @@
-# AIRA — AI-Powered Clinical Decision Support
+# AIRA: AI-powered Research Assistant
 
-**AIRA** (AI Research Assistant) provides evidence-based clinical answers powered by MedGemma and a RAG pipeline grounded in peer-reviewed open-access medical literature.
+AIRA is a Clinical Decision Support System (CDSS) designed for medical professionals and researchers. Like OpenEvidence, it provides evidence-based answers to medical queries by indexing and searching the latest high-impact medical journals.
 
-## Architecture
+## 🏛 Architecture
 
+```text
+User Query → Next.js (Frontend) → FastAPI (Backend) → LangGraph Agent:
+  (1) Query Analysis: Determine intent and key medical entities.
+  (2) ChromaDB Hybrid Search: Vector (SPECTER2) + BM25 keyword search.
+  (3) Cross-encoder Rerank: 精确度提升 for top candidates.
+  (4) Context Assembly: Build context with proper citations.
+  (5) MedGemma 1.5 4B: Clinical-tuned generation.
+  (6) Safety Check: Validate against medical guidelines.
+  → Streamed response (SSE) back to UI.
 ```
-Next.js Frontend → FastAPI Backend → LangGraph RAG Agent → vLLM (MedGemma)
-                                   ↘ ChromaDB (embeddings)
-                                   ↘ Celery + Redis (async crawling)
-```
 
----
+### Tech Stack
 
-## Quick Start
+| Component | Technology |
+| :--- | :--- |
+| **Frontend** | Next.js 15, Tailwind CSS, shadcn/ui |
+| **Backend** | FastAPI, LangGraph, Pydantic |
+| **LLM** | MedGemma 1.5 4B (via vLLM) |
+| **Vector DB** | ChromaDB (SPECTER2 Embeddings) |
+| **Cache** | Redis |
+| **Package Management** | pnpm (Node), uv (Python) |
 
-### 1. Clone & Configure
+### Journals Indexed
+1. NEJM (New England Journal of Medicine)
+2. The Lancet
+3. JAMA (Journal of the American Medical Association)
+4. BMJ (British Medical Journal)
+5. Nature Medicine
+6. Annals of Internal Medicine
+7. Journal of Clinical Oncology
+8. Circulation
+9. Lancet Infectious Diseases
+10. Lancet Oncology
+
+## 📋 Prerequisites
+- **Node.js**: 20.x or higher
+- **Python**: 3.11+ (recommended using `uv`)
+- **GPU**: NVIDIA GPU with at least 16GB VRAM (for MedGemma 4B)
+- **Hugging Face**: Access approval for [google/medgemma-1.1-4b-it](https://huggingface.co/google/medgemma-1.1-4b-it)
+
+## 🚀 Quick Start
+
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/your-repo/aira.git
+   cd aira
+   ```
+
+2. **Configure Environment**
+   ```bash
+   cp .env.example .env
+   # Set HF_TOKEN with your Hugging Face token
+   ```
+
+3. **Spin up Infrastructure**
+   ```bash
+   docker compose up -d chromadb redis
+   ```
+
+4. **Install Dependencies**
+   ```bash
+   make setup
+   ```
+
+5. **Start Development Servers**
+   ```bash
+   make dev
+   ```
+
+## 📥 Initial Data Ingestion
+After the services are up, trigger the first crawl to populate the vector database:
 
 ```bash
-git clone https://github.com/Buddhilive/aira.git
-cd aira
-cp .env.example .env
-# Edit .env with your HF_TOKEN (see below)
+make crawl
+```
+**Expected Output:**
+```json
+{"status": "started", "task_id": "crawl_...", "message": "Crawler-ingest pipeline initiated for 10 journals"}
 ```
 
-### 2. Start with Docker Compose
+## 🛡 Medical Disclaimer
 
-```bash
-docker compose up -d
-```
+> [!IMPORTANT]
+> **AIRA is for research and educational purposes only.** It is not intended for clinical use or to replace professional medical advice. Always consult with a qualified healthcare provider for medical diagnosis and treatment.
 
-This starts: **Next.js** (`:3030`), **FastAPI** (`:8080`), **vLLM/MedGemma** (`:8080` internal), **ChromaDB**, **Redis**, **Celery worker**.
+## 🤝 Contributing
+Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-### 3. Verify MedGemma
-
-```bash
-python scripts/test_medgemma.py
-```
-
----
-
-## 🔑 Hugging Face Access Setup
-
-MedGemma is a **gated model** — you need to request access before downloading.
-
-### Step 1: Request Model Access
-
-1. Go to [google/medgemma-27b-it](https://huggingface.co/google/medgemma-27b-it) on Hugging Face
-2. Click **"Request access"** and fill out the form
-3. Wait for approval (usually automatic, may take a few hours)
-
-> **Alternative (lower VRAM):** Request access to [google/medgemma-4b-it](https://huggingface.co/google/medgemma-4b-it) for the 4B variant.
-
-### Step 2: Create a Hugging Face Token
-
-1. Go to [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
-2. Click **"New token"** → select **"Read"** access
-3. Copy the token (starts with `hf_`)
-
-### Step 3: Set `HF_TOKEN`
-
-Add your token to `.env`:
-
-```bash
-HF_TOKEN=hf_your_token_here
-```
-
-Or export it directly:
-
-```bash
-export HF_TOKEN=hf_your_token_here
-```
-
----
-
-## 🖥️ GPU Requirements
-
-### MedGemma 27B (default — `google/medgemma-27b-it`)
-
-| Setup | GPU | VRAM | Notes |
-|-------|-----|------|-------|
-| **Recommended** | 1× A100 | 80 GB | Best single-GPU option |
-| **Alternative** | 2× A6000 | 2× 48 GB | Multi-GPU with tensor parallelism |
-| **Cloud** | 1× H100 | 80 GB | Fastest inference |
-
-### MedGemma 4B (lightweight — `google/medgemma-4b-it`)
-
-| Setup | GPU | VRAM | Notes |
-|-------|-----|------|-------|
-| **Recommended** | 1× A10G | 24 GB | Cost-effective cloud GPU |
-| **Consumer** | 1× RTX 4090 | 24 GB | Works for development |
-| **Minimum** | 1× RTX 3090 | 24 GB | Tight fit, reduce context |
-| **Budget** | Any NVIDIA GPU | 12+ GB | Use `--max-model-len 2048` |
-
-### Switching to MedGemma 4B
-
-If you lack the VRAM for 27B, switch to 4B by updating `.env`:
-
-```bash
-MEDGEMMA_MODEL=google/medgemma-4b-it
-```
-
-And update the vLLM command in `docker-compose.yml`:
-
-```yaml
-command: >
-  --model google/medgemma-4b-it
-  --served-model-name medgemma-4b
-  --host 0.0.0.0
-  --port 8080
-  --max-model-len 8192
-  --gpu-memory-utilization 0.90
-  --disable-log-requests
-  --trust-remote-code
-```
-
-### Non-Docker Start (for development)
-
-```bash
-# Set HF_TOKEN first, then:
-bash scripts/start_vllm.sh
-```
-
----
-
-## ☁️ Vertex AI (No GPU Required)
-
-For teams without GPU access, AIRA supports MedGemma via **Vertex AI Model Garden**.
-
-### Setup
-
-1. Deploy MedGemma on [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/model-garden)
-2. Note the **Endpoint ID**
-3. Configure `.env`:
-
-```bash
-USE_VERTEX=true
-GCP_PROJECT_ID=your-project-id
-GCP_LOCATION=us-central1
-VERTEX_ENDPOINT_ID=your-endpoint-id
-```
-
-4. Authenticate:
-
-```bash
-gcloud auth application-default login
-```
-
-The Vertex AI service (`vertex_medgemma.py`) is a drop-in replacement with the same interface — no code changes needed.
-
----
-
-## Environment Variables Reference
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `HF_TOKEN` | — | Hugging Face access token (required) |
-| `MEDGEMMA_MODEL` | `medgemma-27b` | Served model name |
-| `MEDGEMMA_BASE_URL` | `http://localhost:8080/v1` | vLLM API endpoint |
-| `CHROMA_COLLECTION` | `medical_journals` | ChromaDB collection name |
-| `EMBEDDING_MODEL` | `allenai/specter2` | Embedding model for RAG |
-| `USE_VERTEX` | `false` | Use Vertex AI instead of local vLLM |
-| `GCP_PROJECT_ID` | — | Google Cloud project (Vertex AI only) |
-| `VERTEX_ENDPOINT_ID` | — | Vertex AI endpoint (Vertex AI only) |
-
----
-
-## Development
-
-```bash
-# Frontend (Next.js)
-pnpm install
-pnpm dev
-
-# Backend (FastAPI)
-cd backend
-uv sync
-uv run uvicorn main:app --reload --port 8080
-```
-
-## License
-
-This project is for research and educational purposes only. MedGemma is subject to Google's model license terms.
+## 📄 License
+Apache License 2.0 (matching Google MedGemma's license).
