@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     jobs_db_path: str = "./data/jobs.db"
 
     # Embeddings
-    embedding_model: str = "allenai/specter2"
+    embedding_model: str = "allenai/specter2_base"
 
     # HuggingFace
     hf_token: str = ""

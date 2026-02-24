@@ -7,7 +7,7 @@
     "start": "next start",
     "lint": "eslint",
     "backend:dev": "cd backend && uv run uvicorn main:app --reload --port 8888",
-    "frontend:dev": "next dev --port 3030",
+    "frontend:dev": "next dev --port 3131",
     "dev": "concurrently \"npm run backend:dev\" \"npm run frontend:dev\""
   },
   "dependencies": {
