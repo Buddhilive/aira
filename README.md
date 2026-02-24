@@ -29,7 +29,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-This starts: **Next.js** (`:3030`), **FastAPI** (`:8080`), **vLLM/MedGemma** (`:8080` internal), **ChromaDB**, **Redis**, **Celery worker**.
+This starts: **Next.js** (`:3030`), **FastAPI** (`:8888`), **vLLM/MedGemma** (`:8888` internal), **ChromaDB**, **Redis**, **Celery worker**.
 
 ### 3. Verify MedGemma
 
@@ -107,7 +107,7 @@ command: >
   --model medgemma-1.5-4b-it
   --served-model-name medgemma-1.5-4b-it
   --host 0.0.0.0
-  --port 8080
+  --port 8888
   --max-model-len 8192
   --gpu-memory-utilization 0.90
   --disable-log-requests
@@ -156,7 +156,7 @@ The Vertex AI service (`vertex_medgemma.py`) is a drop-in replacement with the s
 |----------|---------|-------------|
 | `HF_TOKEN` | — | Hugging Face access token (required) |
 | `MEDGEMMA_MODEL` | `medgemma-27b` | Served model name |
-| `MEDGEMMA_BASE_URL` | `http://localhost:8080/v1` | vLLM API endpoint |
+| `MEDGEMMA_BASE_URL` | `http://localhost:8888/v1` | vLLM API endpoint |
 | `CHROMA_COLLECTION` | `medical_journals` | ChromaDB collection name |
 | `EMBEDDING_MODEL` | `allenai/specter2` | Embedding model for RAG |
 | `USE_VERTEX` | `false` | Use Vertex AI instead of local vLLM |
@@ -175,7 +175,7 @@ pnpm dev
 # Backend (FastAPI)
 cd backend
 uv sync
-uv run uvicorn main:app --reload --port 8080
+uv run uvicorn main:app --reload --port 8888
 ```
 
 ## License

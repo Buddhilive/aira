@@ -184,7 +184,7 @@ async def check_vllm_health() -> bool:
         True if the health endpoint returns HTTP 200, False otherwise.
     """
     # Derive the base server URL from the OpenAI-compatible base URL
-    # e.g. http://vllm:8080/v1 -> http://vllm:8080
+    # e.g. http://vllm:8888/v1 -> http://vllm:8888
     base = settings.medgemma_base_url.rstrip("/")
     if base.endswith("/v1"):
         base = base[:-3]

@@ -1,7 +1,7 @@
 """
 AIRA Backend — FastAPI application entry point.
 
-Run with: uv run uvicorn main:app --reload --port 8080
+Run with: uv run uvicorn main:app --reload --port 8888
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ async def lifespan(app: FastAPI):
         logger.warning("  The app will start but LLM generation will fail.")
 
     logger.info("─" * 60)
-    logger.info("AIRA Backend ready at http://0.0.0.0:8080")
+    logger.info("AIRA Backend ready at http://0.0.0.0:8888")
     logger.info("  Frontend URL: %s", settings.frontend_url)
     logger.info("  MedGemma:     %s (%s)", settings.medgemma_base_url, settings.medgemma_model)
     logger.info("  ChromaDB:     %s", settings.chroma_persist_dir)

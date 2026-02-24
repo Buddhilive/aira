@@ -7,7 +7,7 @@ setup:
 
 # Trigger full journal crawl via API
 crawl:
-	curl -X POST http://localhost:8080/ingest/crawl
+	curl -X POST http://localhost:8888/ingest/crawl
 
 # Start all services in dev mode
 dev:

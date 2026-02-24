@@ -6,7 +6,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "backend:dev": "cd backend && uv run uvicorn main:app --reload --port 8080",
+    "backend:dev": "cd backend && uv run uvicorn main:app --reload --port 8888",
     "frontend:dev": "next dev --port 3030",
     "dev": "concurrently \"npm run backend:dev\" \"npm run frontend:dev\""
   },

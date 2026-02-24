@@ -4,7 +4,7 @@ import json
 import chromadb
 from backend.config import settings
 
-BASE_URL = "http://localhost:8080"
+BASE_URL = "http://localhost:8888"
 
 @pytest.mark.asyncio
 async def test_chromadb_connection():

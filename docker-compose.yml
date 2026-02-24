@@ -14,7 +14,7 @@ services:
       api:
         condition: service_started
     environment:
-      - BACKEND_URL=http://api:8080
+      - BACKEND_URL=http://api:8888
     networks:
       - aira-net
     restart: unless-stopped
@@ -27,7 +27,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     ports:
-      - "8080:8080"
+      - "8888:8888"
     depends_on:
       chromadb:
         condition: service_started
@@ -36,7 +36,7 @@ services:
       vllm:
         condition: service_started
     environment:
-      - MEDGEMMA_BASE_URL=http://vllm:8080/v1
+      - MEDGEMMA_BASE_URL=http://vllm:8888/v1
       - MEDGEMMA_MODEL=${MEDGEMMA_MODEL:-medgemma-1.5-4b-it}
       - CHROMA_PERSIST_DIR=/app/data/chroma
       - CHROMA_COLLECTION=${CHROMA_COLLECTION:-medical_journals}
@@ -95,7 +95,7 @@ services:
       chromadb:
         condition: service_started
     environment:
-      - MEDGEMMA_BASE_URL=http://vllm:8080/v1
+      - MEDGEMMA_BASE_URL=http://vllm:8888/v1
       - MEDGEMMA_MODEL=${MEDGEMMA_MODEL:-medgemma-1.5-4b-it}
       - CHROMA_PERSIST_DIR=/app/data/chroma
       - CHROMA_COLLECTION=${CHROMA_COLLECTION:-medical_journals}
@@ -119,9 +119,9 @@ services:
     environment:
       - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
     command: >
-      --model google/medgemma-1.5-4b-it --served-model-name medgemma-1.5-4b-it --host 0.0.0.0 --port 8080 --max-model-len 8192 --gpu-memory-utilization 0.92 --enable-chunked-prefill --disable-log-requests --trust-remote-code
+      --model google/medgemma-1.5-4b-it --served-model-name medgemma-1.5-4b-it --host 0.0.0.0 --port 8888 --max-model-len 8192 --gpu-memory-utilization 0.92 --enable-chunked-prefill --disable-log-requests --trust-remote-code
     ports:
-      - "8080:8080"
+      - "8888:8888"
     volumes:
       - ~/.cache/huggingface:/root/.cache/huggingface
     deploy:

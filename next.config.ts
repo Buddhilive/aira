@@ -10,7 +10,7 @@ const nextConfig: NextConfig = {
           {
             key: "Access-Control-Allow-Origin",
             value:
-              process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080",
+              process.env.NEXT_PUBLIC_API_URL || "http://localhost:8888",
           },
           {
             key: "Access-Control-Allow-Methods",
