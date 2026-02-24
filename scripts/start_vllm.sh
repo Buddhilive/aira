@@ -8,7 +8,7 @@ set -euo pipefail
 MODEL="${MEDGEMMA_MODEL:-google/medgemma-1.5-4b-it}"
 SERVED_NAME="${MEDGEMMA_SERVED_NAME:-medgemma-1.5-4b-it}"
 HOST="${VLLM_HOST:-0.0.0.0}"
-PORT="${VLLM_PORT:-8888}"
+PORT="${VLLM_PORT:-8080}"
 MAX_MODEL_LEN="${VLLM_MAX_MODEL_LEN:-8192}"
 GPU_UTIL="${VLLM_GPU_UTIL:-0.92}"
 VENV_DIR="${VENV_DIR:-./backend/.venv}"

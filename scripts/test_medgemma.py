@@ -7,7 +7,7 @@ token throughput statistics.
 
 Usage:
     python scripts/test_medgemma.py
-    python scripts/test_medgemma.py --base-url http://localhost:8888/v1
+    python scripts/test_medgemma.py --base-url http://localhost:8080/v1
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from openai import OpenAI
 
 # ── Configuration ───────────────────────────────────────────
 
-DEFAULT_BASE_URL = "http://localhost:8888/v1"
+DEFAULT_BASE_URL = "http://localhost:8080/v1"
 DEFAULT_MODEL = "medgemma-27b"
 TEST_QUESTION = "What is the first-line treatment for hypertension?"
 
