@@ -1,1 +1,148 @@
+services:
+  # ──────────────────────────────────────────────
+  # Next.js Frontend
+  # ──────────────────────────────────────────────
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+    ports:
+      - "3030:3030"
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      - BACKEND_URL=http://api:8080
+    networks:
+      - aira-net
+    restart: unless-stopped
 
+  # ──────────────────────────────────────────────
+  # FastAPI Backend
+  # ──────────────────────────────────────────────
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    depends_on:
+      chromadb:
+        condition: service_started
+      redis:
+        condition: service_started
+      vllm:
+        condition: service_started
+    environment:
+      - MEDGEMMA_BASE_URL=http://vllm:8080/v1
+      - MEDGEMMA_MODEL=${MEDGEMMA_MODEL:-medgemma-1.5-4b-it}
+      - CHROMA_PERSIST_DIR=/app/data/chroma
+      - CHROMA_COLLECTION=${CHROMA_COLLECTION:-medical_journals}
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-allenai/specter2}
+      - HF_TOKEN=${HF_TOKEN}
+      - FRONTEND_URL=http://web:3030
+    volumes:
+      - api-data:/app/data
+    networks:
+      - aira-net
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────
+  # ChromaDB Vector Store
+  # ──────────────────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    ports:
+      - "8011:8000"
+    environment:
+      - IS_PERSISTENT=TRUE
+      - ANONYMIZED_TELEMETRY=FALSE
+    volumes:
+      - chroma-data:/chroma/chroma
+    networks:
+      - aira-net
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────
+  # Redis (Celery broker + cache)
+  # ──────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6779:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - aira-net
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────
+  # Celery Worker (async tasks: crawling, embedding)
+  # ──────────────────────────────────────────────
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: uv run celery -A tasks.crawl_tasks worker --loglevel=info
+    depends_on:
+      redis:
+        condition: service_started
+      chromadb:
+        condition: service_started
+    environment:
+      - MEDGEMMA_BASE_URL=http://vllm:8080/v1
+      - MEDGEMMA_MODEL=${MEDGEMMA_MODEL:-medgemma-1.5-4b-it}
+      - CHROMA_PERSIST_DIR=/app/data/chroma
+      - CHROMA_COLLECTION=${CHROMA_COLLECTION:-medical_journals}
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-allenai/specter2}
+      - HF_TOKEN=${HF_TOKEN}
+    volumes:
+      - api-data:/app/data
+    networks:
+      - aira-net
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────
+  # vLLM (GPU inference server for MedGemma)
+  # ──────────────────────────────────────────────
+  vllm:
+    image: vllm/vllm-openai:latest
+    runtime: nvidia
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
+    command: >
+      --model google/medgemma-1.5-4b-it --served-model-name medgemma-1.5-4b-it --host 0.0.0.0 --port 8080 --max-model-len 8192 --gpu-memory-utilization 0.92 --enable-chunked-prefill --disable-log-requests --trust-remote-code
+    ports:
+      - "8080:8080"
+    volumes:
+      - ~/.cache/huggingface:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [ gpu ]
+    networks:
+      - aira-net
+    restart: unless-stopped
+
+volumes:
+  api-data:
+    driver: local
+  chroma-data:
+    driver: local
+  redis-data:
+    driver: local
+
+networks:
+  aira-net:
+    driver: bridge
