@@ -8,6 +8,7 @@ import {
   Command,
   Frame,
   GalleryVerticalEnd,
+  Globe,
   Map,
   PieChart,
   Settings2,
@@ -68,6 +69,17 @@ const data = {
         {
           title: "Settings",
           url: "#",
+        },
+      ],
+    },
+    {
+      title: "Crawler",
+      url: "/crawler",
+      icon: Globe,
+      items: [
+        {
+          title: "Manage",
+          url: "/crawler",
         },
       ],
     },
