@@ -37,6 +37,8 @@ import {
 } from "@/components/ai-elements/prompt-input";
 import { SpeechInput } from "@/components/ai-elements/speech-input";
 import { Source, Sources, SourcesContent, SourcesTrigger } from "@/components/ai-elements/sources";
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import {
     Tooltip,
@@ -233,7 +235,7 @@ export default function ChatPage() {
         <div className="flex h-[calc(100vh-80px)] flex-col divide-y overflow-hidden">
             <Conversation>
                 <ConversationContent>
-                    {messages.map((message) => {
+                    {messages.map((message, messageIndex) => {
                         // Collect source-url parts for this assistant message
                         const sourceParts = message.role === "assistant"
                             ? message.parts.filter((part: any) => part.type === 'source-url')
@@ -243,6 +245,15 @@ export default function ChatPage() {
                             (part: any, index: number, self: any[]) =>
                                 self.findIndex((p: any) => p.url === part.url) === index
                         );
+                        // Consolidate reasoning parts
+                        const reasoningParts = message.role === "assistant"
+                            ? message.parts.filter((part: any) => part.type === 'reasoning')
+                            : [];
+                        const reasoningText = reasoningParts.map((part: any) => part.text).join("\n\n");
+                        const hasReasoning = reasoningParts.length > 0;
+                        const isLastMessage = messageIndex === messages.length - 1;
+                        const lastPart = message.parts.at(-1) as any;
+                        const isReasoningStreaming = isLastMessage && isStreaming && lastPart?.type === 'reasoning';
 
                         return (
                             <MessageBranch defaultBranch={0} key={message.id}>
@@ -266,6 +277,12 @@ export default function ChatPage() {
                                                     </SourcesContent>
                                                 </Sources>
                                             )}
+                                            {hasReasoning && (
+                                                <Reasoning className="w-full" isStreaming={isReasoningStreaming}>
+                                                    <ReasoningTrigger />
+                                                    <ReasoningContent>{reasoningText}</ReasoningContent>
+                                                </Reasoning>
+                                            )}
                                             <MessageContent>
                                                 {message.parts.map((part: any, index: number) => {
                                                     if (part.type === 'text') {
@@ -280,6 +297,13 @@ export default function ChatPage() {
                             </MessageBranch>
                         );
                     })}
+                    {status === 'submitted' && (
+                        <Message from="assistant">
+                            <MessageContent>
+                                <Shimmer className="text-sm" duration={1.5}>Thinking...</Shimmer>
+                            </MessageContent>
+                        </Message>
+                    )}
                 </ConversationContent>
                 <ConversationScrollButton />
             </Conversation>

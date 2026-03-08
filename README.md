@@ -1,34 +1,43 @@
 # AIRA (Artificial Intelligence Research Agent)
 
-AIRA is a modern, open-source AI-powered search and research engine specifically designed for Medical Research. It leverages local LLMs and a high-performance vector database to provide secure, private, and specialized assistance to medical researchers.
+AIRA is a modern, open-source AI-powered research engine specifically designed for **Medical Research**. It leverages specialized medical LLMs and high-performance vector databases to provide secure, private, and evidence-based assistance to healthcare professionals and researchers.
+
+## The Story of AIRA
+
+AIRA stands for Artificial Intelligence Research Agent. It is a smart tool built to help doctors find the best medical information quickly.
+
+But the name has a much deeper meaning. It is pronounced exactly like "Ira," which is the name of my mother. I added the letter "A" at the start to create a professional name while keeping the sound of her name at its heart.
+
+I built this project to honor my mom. By naming it AIRA, I want to make sure her name is remembered.
 
 ## 🚀 Key Features
 
-- **AI-Powered Chat:** Advanced conversational interface with support for text, speech input, and file attachments.
-- **Local Medical LLM:** Integrated with MedGemma (via LM Studio) for specialized medical knowledge and reasoning.
-- **Evidence Database:** Direct management of PubMed-derived medical evidence using ChromaDB.
-- **Archive Import/Export:** Easily swap between different versions of the evidence database by importing `.tar.gz` archives.
-- **Real-time Monitoring:** SSE-based progress tracking for database operations and AI generations.
-- **Modern UI:** Built with Next.js 16 and a custom suite of AI-optimized components (`ai-elements`).
+- **Evidence-Based Chat:** Conversational interface powered by **MedGemma**, featuring real-time RAG (Retrieval-Augmented Generation) against a PubMed-derived knowledge base.
+- **Asymmetric Medical RAG:** Optimized retrieval using `Qwen3-Embedding-Medical-0.6B`, utilizing instruction-based query embedding for superior clinical relevance.
+- **Advanced AI UI:** Built with `ai-elements`, providing sophisticated components for **Reasoning** (Chain-of-Thought), **Sources** (Citations), and **Speech Input**.
+- **Evidence Management:** Direct control over the medical knowledge base. Upload, import, and manage specialized ChromaDB archives (`.tar.gz`) directly from the dashboard.
+- **Offline Pipeline:** Includes a complete data pipeline (Jupyter/Python) to fetch, process, and embed PubMed abstracts for specialized research fields.
+- **Real-time Monitoring:** SSE-based (Server-Sent Events) progress tracking for large-scale database imports and AI generations.
 
 ## 🛠️ Tech Stack
 
 ### Frontend
-- **Framework:** [Next.js 16](https://nextjs.org/) (App Router)
+- **Framework:** [Next.js 16](https://nextjs.org/) (App Router, React 19)
 - **AI Integration:** [Vercel AI SDK](https://sdk.vercel.ai/docs) (`ai` and `@ai-sdk/react`)
 - **Styling:** [Tailwind CSS 4](https://tailwindcss.com/)
-- **UI Components:** [Radix UI](https://www.radix-ui.com/), [Lucide React](https://lucide.dev/), and custom `ai-elements`.
+- **UI Components:** [Radix UI](https://www.radix-ui.com/), [Lucide React](https://lucide.dev/), and custom [ai-elements](https://github.com/your-repo/ai-elements).
 - **Animations:** [Motion](https://motion.dev/)
 
 ### Backend
 - **Framework:** [FastAPI](https://fastapi.tiangolo.com/) (Python 3.12+)
 - **Vector Database:** [ChromaDB](https://www.trychroma.com/)
 - **ORM:** [SQLAlchemy](https://www.sqlalchemy.org/) with [aiosqlite](https://github.com/omnilib/aiosqlite)
-- **Task Management:** Custom async task manager with SSE support.
+- **Task Management:** Custom async task manager with SSE streaming for background operations.
 
-### AI Engine
-- **Local Inference:** [LM Studio](https://lmstudio.ai/) (Expected at `http://localhost:1234/v1`)
-- **Recommended Model:** `medgemma-1.5-4b-it` (or any OpenAI-compatible medical model)
+### AI Engine (Local)
+- **Inference Server:** [LM Studio](https://lmstudio.ai/) (Expected at `http://localhost:1234/v1`)
+- **Reasoning Model:** `medgemma-1.5-4b-it` (MedGemma-2 based)
+- **Embedding Model:** `Qwen3-Embedding-Medical-0.6B-GGUF` (using `Instruct:` prefix for queries)
 
 ## 📂 Project Structure
 
@@ -36,17 +45,17 @@ AIRA is a modern, open-source AI-powered search and research engine specifically
 aira/
 ├── app/                  # Next.js App Router (Frontend)
 │   ├── (private)/        # Protected routes (Chat, Evidence, Dashboard)
-│   └── api/              # API Route Handlers (Proxies to Backend)
+│   └── api/              # Next.js API Routes (Proxies & AI logic)
 ├── backend/              # FastAPI Application (Logic & Database)
 │   ├── api/              # REST Endpoints (Chroma management)
-│   ├── db/               # Database models and session management
-│   ├── services/         # Business logic (ChromaManager, TaskManager)
+│   ├── db/               # Database models (SQLite for task/web data)
+│   ├── services/         # Core logic (ChromaManager, TaskManager)
 │   └── main.py           # FastAPI entrypoint
 ├── components/           # React Components
-│   ├── ai-elements/      # Specialized AI UI components
+│   ├── ai-elements/      # Specialized AI UI components (Reasoning, Sources)
 │   └── ui/               # Base UI components (shadcn/ui)
-├── lib/                  # Shared utilities and type definitions
-├── notebooks/            # RAG Pipeline development (PubMed processing)
+├── lib/                  # Shared utilities and TypeScript types
+├── notebooks/            # Offline RAG Pipeline (PubMed fetching & embedding)
 └── public/               # Static assets
 ```
 
@@ -55,8 +64,8 @@ aira/
 ### Prerequisites
 
 1.  **Node.js** (v20+) and **pnpm**
-2.  **Python** (v3.12+) and **uv** (recommended)
-3.  **LM Studio** running a model at `http://localhost:1234/v1`
+2.  **Python** (v3.12+) and **uv** (recommended for backend management)
+3.  **LM Studio** running both the LLM and Embedding models at `http://localhost:1234/v1`
 
 ### Installation
 
@@ -79,7 +88,7 @@ aira/
 
 ### Running the Application
 
-You can start both the frontend and backend concurrently using the root dev command:
+Start both the frontend and backend concurrently:
 
 ```bash
 pnpm dev
@@ -91,23 +100,28 @@ pnpm dev
 
 ## 📡 API Documentation (Backend)
 
-The backend provides endpoints primarily for managing the vector database and background tasks.
+The backend provides management endpoints for the vector database and background tasks.
 
 ### ChromaDB Management
-- `POST /api/chroma/upload`: Upload a `.tar.gz` archive and begin the import process.
-- `GET /api/chroma/stream/{task_id}`: Subscribe to SSE for real-time import progress.
-- `GET /api/chroma/stats`: Retrieve current database statistics (collection info, document count, disk size).
+- `POST /api/chroma/upload`: Upload a `.tar.gz` archive and start background import.
+- `GET /api/chroma/stream/{task_id}`: SSE endpoint for real-time import progress.
+- `GET /api/chroma/stats`: Retrieve database statistics (document count, collections, disk size).
+- `POST /api/chroma/search`: Internal endpoint for vector search (used by RAG).
 - `DELETE /api/chroma/data`: Clear all data from the vector database.
-- `DELETE /api/chroma/tasks/{task_id}`: Cancel a running import task.
 
 ## 🧬 Medical Evidence Pipeline
 
-The evidence database used by AIRA is generated from PubMed data. You can find the processing scripts and notebooks in the `notebooks/` directory. These scripts handle:
-1.  Fetching medical abstracts from PubMed.
-2.  Chunking and embedding text.
-3.  Generating a ChromaDB Persistent Directory.
-4.  Archiving the directory for upload via the AIRA Evidence dashboard.
+The evidence database is generated offline to handle large-scale embedding efficiently.
+1.  Use `notebooks/PubMed_RAG_Pipeline.ipynb` (or the `.py` script) on a GPU-enabled environment (like Google Colab).
+2.  Configure your PubMed query and desired corpus size.
+3.  The pipeline will generate a `chromadb/` directory and package it as a `.tar.gz` archive.
+4.  Download the archive and upload it via the **Evidence** page in the AIRA dashboard.
+
+## Pre-populated ChromaDB
+
+Download pre-populated ChromeDB [here](https://huggingface.co/datasets/buddhilive/pubmed_medical_corpus/resolve/main/pubmed_chromadb_20260308_1803.tar.gz?download=true).
 
 ---
 
-Built for researchers, by researchers. Open Source and Privacy-First.
+Built for the next generation of medical research. Open Source and Privacy-First.
+
