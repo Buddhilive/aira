@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot,
   Command,
+  Database,
   Frame,
   GalleryVerticalEnd,
   Globe,
@@ -89,6 +90,17 @@ const data = {
         {
           title: "Quantum",
           url: "#",
+        },
+      ],
+    },
+    {
+      title: "Evidence",
+      url: "/evidence",
+      icon: Database,
+      items: [
+        {
+          title: "Manage Database",
+          url: "/evidence",
         },
       ],
     },
