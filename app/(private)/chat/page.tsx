@@ -37,21 +37,24 @@ import {
 } from "@/components/ai-elements/prompt-input";
 import { SpeechInput } from "@/components/ai-elements/speech-input";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from "@/components/ui/tooltip";
 
-import { GlobeIcon } from "lucide-react";
-import { useCallback, useState } from "react";
+import { DatabaseIcon } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useChat } from "@ai-sdk/react";
 
 const suggestions = [
-    "What are the latest trends in AI?",
-    "How does machine learning work?",
-    "Explain quantum computing",
-    "Best practices for React development",
-    "Tell me about TypeScript benefits",
-    "How to optimize database queries?",
-    "What is the difference between SQL and NoSQL?",
-    "Explain cloud computing basics",
+    "What are the latest guidelines for hypertension management?",
+    "Summarize evidence on statin therapy for primary prevention",
+    "What does the evidence say about metformin in type 2 diabetes?",
+    "Explain the current treatment approach for community-acquired pneumonia",
+    "What are evidence-based interventions for chronic pain management?",
+    "Summarize recent meta-analyses on anticoagulation in atrial fibrillation",
 ];
 
 
@@ -116,8 +119,41 @@ const SuggestionItem = ({
 };
 
 export default function ChatPage() {
-    const [useWebSearch, setUseWebSearch] = useState<boolean>(false);
+    const [useKnowledgeBase, setUseKnowledgeBase] = useState<boolean>(false);
+    const [knowledgeBaseAvailable, setKnowledgeBaseAvailable] = useState<boolean>(false);
+    const [knowledgeBaseLoading, setKnowledgeBaseLoading] = useState<boolean>(true);
     const [inputValue, setInputValue] = useState<string>("");
+
+    // Check if ChromaDB has data on mount and periodically
+    useEffect(() => {
+        const checkKnowledgeBase = async () => {
+            try {
+                const res = await fetch("/api/chroma/stats");
+                if (res.ok) {
+                    const stats = await res.json();
+                    setKnowledgeBaseAvailable(stats.has_data === true);
+                } else {
+                    setKnowledgeBaseAvailable(false);
+                }
+            } catch {
+                setKnowledgeBaseAvailable(false);
+            } finally {
+                setKnowledgeBaseLoading(false);
+            }
+        };
+
+        checkKnowledgeBase();
+        // Re-check every 30 seconds in case data is imported
+        const interval = setInterval(checkKnowledgeBase, 30000);
+        return () => clearInterval(interval);
+    }, []);
+
+    // If knowledge base becomes unavailable, disable the toggle
+    useEffect(() => {
+        if (!knowledgeBaseAvailable && useKnowledgeBase) {
+            setUseKnowledgeBase(false);
+        }
+    }, [knowledgeBaseAvailable, useKnowledgeBase]);
 
     // Using useChat from @ai-sdk/react with new API
     const { messages, status, sendMessage } = useChat({
@@ -145,19 +181,19 @@ export default function ChatPage() {
                     files: message.files,
                 },
                 {
-                    body: { webSearch: useWebSearch }
+                    body: { useKnowledgeBase }
                 }
             );
             setInputValue("");
         },
-        [sendMessage, useWebSearch]
+        [sendMessage, useKnowledgeBase]
     );
 
     const handleSuggestionClick = useCallback(
         (suggestion: string) => {
-            sendMessage({ text: suggestion }, { body: { webSearch: useWebSearch } });
+            sendMessage({ text: suggestion }, { body: { useKnowledgeBase } });
         },
-        [sendMessage, useWebSearch]
+        [sendMessage, useKnowledgeBase]
     );
 
     const handleTranscriptionChange = useCallback((transcript: string) => {
@@ -171,12 +207,26 @@ export default function ChatPage() {
         []
     );
 
-    const toggleWebSearch = useCallback(() => {
-        setUseWebSearch((prev) => !prev);
-    }, []);
+    const toggleKnowledgeBase = useCallback(() => {
+        if (!knowledgeBaseAvailable) {
+            toast.error("Knowledge Base Unavailable", {
+                description: "No data found in the knowledge base. Import PubMed data from the Evidence page first.",
+            });
+            return;
+        }
+        setUseKnowledgeBase((prev) => !prev);
+    }, [knowledgeBaseAvailable]);
 
     const isStreaming = status === 'streaming' || status === 'submitted';
     const isSubmitDisabled = isStreaming || !inputValue.trim();
+
+    const knowledgeBaseTooltip = knowledgeBaseLoading
+        ? "Checking knowledge base..."
+        : knowledgeBaseAvailable
+            ? useKnowledgeBase
+                ? "Knowledge Base active — answers will use PubMed evidence"
+                : "Enable Knowledge Base for evidence-based answers"
+            : "No data in knowledge base. Import data from the Evidence page.";
 
     return (
         <div className="flex h-[calc(100vh-80px)] flex-col divide-y overflow-hidden">
@@ -238,13 +288,21 @@ export default function ChatPage() {
                                     size="icon-sm"
                                     variant="ghost"
                                 />
-                                <PromptInputButton
-                                    onClick={toggleWebSearch}
-                                    variant={useWebSearch ? "default" : "ghost"}
-                                >
-                                    <GlobeIcon size={16} />
-                                    <span>Search</span>
-                                </PromptInputButton>
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <PromptInputButton
+                                            onClick={toggleKnowledgeBase}
+                                            variant={useKnowledgeBase ? "default" : "ghost"}
+                                            disabled={knowledgeBaseLoading || !knowledgeBaseAvailable}
+                                        >
+                                            <DatabaseIcon size={16} />
+                                            <span>Knowledge Base</span>
+                                        </PromptInputButton>
+                                    </TooltipTrigger>
+                                    <TooltipContent>
+                                        <p>{knowledgeBaseTooltip}</p>
+                                    </TooltipContent>
+                                </Tooltip>
                             </PromptInputTools>
 
                             <PromptInputSubmit

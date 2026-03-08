@@ -219,7 +219,7 @@ MAX_RECORDS = 10_000
 # NOTE: If a "medical" fine-tune becomes publicly available (e.g., a HuggingFace
 # community model), replace this ID with the medical variant's repo ID.
 # The base Qwen3-Embedding-0.6B is already trained on large biomedical corpora.
-EMBEDDING_MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
+EMBEDDING_MODEL_ID = "lastmass/Qwen3-Embedding-Medical-0.6B"
 
 # Embedding dimension (1024 = full, 512 = MRL-compressed, 256 = minimal)
 # Use 1024 for best retrieval quality. Use 512 to halve storage size.
@@ -530,7 +530,7 @@ if RAW_JSONL.exists() and total_records > 0:
 else:
     print("\nℹ️ No records to preview.")
 
-"""## Step 7 — Load Qwen3-Embedding-0.6B
+"""## Step 7 — Load Qwen3-Embedding-Medical-0.6B
 
 This loads the embedding model directly from HuggingFace onto the T4 GPU.
 
@@ -559,7 +559,7 @@ tokenizer = AutoTokenizer.from_pretrained(
 
 model = AutoModel.from_pretrained(
     EMBEDDING_MODEL_ID,
-    torch_dtype=DTYPE,
+    dtype=DTYPE,
     trust_remote_code=True
 )
 model = model.to(DEVICE)
