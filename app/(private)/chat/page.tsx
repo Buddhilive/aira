@@ -36,6 +36,7 @@ import {
     usePromptInputAttachments,
 } from "@/components/ai-elements/prompt-input";
 import { SpeechInput } from "@/components/ai-elements/speech-input";
+import { Source, Sources, SourcesContent, SourcesTrigger } from "@/components/ai-elements/sources";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import {
     Tooltip,
@@ -232,27 +233,53 @@ export default function ChatPage() {
         <div className="flex h-[calc(100vh-80px)] flex-col divide-y overflow-hidden">
             <Conversation>
                 <ConversationContent>
-                    {messages.map((message) => (
-                        <MessageBranch defaultBranch={0} key={message.id}>
-                            <MessageBranchContent>
-                                <Message
-                                    from={message.role === "user" ? "user" : "assistant"}
-                                    key={message.id}
-                                >
-                                    <div>
-                                        <MessageContent>
-                                            {message.parts.map((part: any, index: number) => {
-                                                if (part.type === 'text') {
-                                                    return <MessageResponse key={index}>{part.text}</MessageResponse>;
-                                                }
-                                                return null;
-                                            })}
-                                        </MessageContent>
-                                    </div>
-                                </Message>
-                            </MessageBranchContent>
-                        </MessageBranch>
-                    ))}
+                    {messages.map((message) => {
+                        // Collect source-url parts for this assistant message
+                        const sourceParts = message.role === "assistant"
+                            ? message.parts.filter((part: any) => part.type === 'source-url')
+                            : [];
+                        // Deduplicate sources by URL
+                        const uniqueSources = sourceParts.filter(
+                            (part: any, index: number, self: any[]) =>
+                                self.findIndex((p: any) => p.url === part.url) === index
+                        );
+
+                        return (
+                            <MessageBranch defaultBranch={0} key={message.id}>
+                                <MessageBranchContent>
+                                    <Message
+                                        from={message.role === "user" ? "user" : "assistant"}
+                                        key={message.id}
+                                    >
+                                        <div>
+                                            {uniqueSources.length > 0 && (
+                                                <Sources>
+                                                    <SourcesTrigger count={uniqueSources.length} />
+                                                    <SourcesContent>
+                                                        {uniqueSources.map((part: any, i: number) => (
+                                                            <Source
+                                                                key={`${message.id}-source-${i}`}
+                                                                href={part.url}
+                                                                title={part.title || part.url}
+                                                            />
+                                                        ))}
+                                                    </SourcesContent>
+                                                </Sources>
+                                            )}
+                                            <MessageContent>
+                                                {message.parts.map((part: any, index: number) => {
+                                                    if (part.type === 'text') {
+                                                        return <MessageResponse key={index}>{part.text}</MessageResponse>;
+                                                    }
+                                                    return null;
+                                                })}
+                                            </MessageContent>
+                                        </div>
+                                    </Message>
+                                </MessageBranchContent>
+                            </MessageBranch>
+                        );
+                    })}
                 </ConversationContent>
                 <ConversationScrollButton />
             </Conversation>

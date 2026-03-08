@@ -1,4 +1,4 @@
-import { streamText, UIMessage, convertToModelMessages, embed } from "ai";
+import { streamText, UIMessage, convertToModelMessages, embed, createUIMessageStream, createUIMessageStreamResponse } from "ai";
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 
 // Allow streaming responses up to 60 seconds (embedding + retrieval + generation)
@@ -34,13 +34,18 @@ interface ChromaSearchResponse {
     total: number;
 }
 
+interface RetrievalResult {
+    context: string;
+    sources: ChromaSearchResult[];
+}
+
 /**
  * Retrieve relevant documents from ChromaDB using the embedding model.
  * 
  * Uses LM Studio's Qwen3-Embedding-Medical-0.6B-GGUF model to generate
  * query embeddings, then searches the Python backend's ChromaDB collection.
  */
-async function retrieveContext(query: string): Promise<string | null> {
+async function retrieveContext(query: string): Promise<RetrievalResult | null> {
     try {
         // Format query with instruction prefix (required by Qwen3-Embedding)
         const formattedQuery = `Instruct: ${QUERY_INSTRUCTION}\nQuery:${query}`;
@@ -87,7 +92,10 @@ async function retrieveContext(query: string): Promise<string | null> {
             return `[Source ${index + 1}] ${citation}\n${result.document}`;
         });
 
-        return contextParts.join("\n\n---\n\n");
+        return {
+            context: contextParts.join("\n\n---\n\n"),
+            sources: data.results,
+        };
 
     } catch (error) {
         console.error("[RAG] Retrieval failed:", error instanceof Error ? error.message : error);
@@ -120,6 +128,7 @@ export async function POST(req: Request) {
     } = await req.json();
 
     let systemPrompt = BASE_SYSTEM_PROMPT;
+    let retrievedSources: ChromaSearchResult[] = [];
 
     // If knowledge base is enabled, retrieve context
     if (useKnowledgeBase) {
@@ -136,10 +145,11 @@ export async function POST(req: Request) {
                 .join(" ") || "";
 
             if (queryText.trim()) {
-                const context = await retrieveContext(queryText);
+                const retrieval = await retrieveContext(queryText);
 
-                if (context) {
-                    systemPrompt = RAG_SYSTEM_PROMPT + context;
+                if (retrieval) {
+                    systemPrompt = RAG_SYSTEM_PROMPT + retrieval.context;
+                    retrievedSources = retrieval.sources;
                 } else {
                     // Fallback: use base prompt with a note about retrieval failure
                     systemPrompt = BASE_SYSTEM_PROMPT + "\n\nNote: Knowledge base retrieval was attempted but returned no results. Answer based on your general medical knowledge.";
@@ -154,7 +164,39 @@ export async function POST(req: Request) {
         system: systemPrompt,
     });
 
-    // send sources and reasoning back to the client
+    // If we have retrieved sources, inject them as source-url parts
+    // using createUIMessageStream so the Sources component can render them
+    if (retrievedSources.length > 0) {
+        const stream = createUIMessageStream({
+            execute: ({ writer }) => {
+                // Write source-url parts for each retrieved PubMed document
+                for (const source of retrievedSources) {
+                    const meta = source.metadata;
+                    const url = meta.pubmed_url || (meta.pmid ? `https://pubmed.ncbi.nlm.nih.gov/${meta.pmid}/` : undefined);
+                    const title = meta.title || `PMID: ${meta.pmid || 'Unknown'}`;
+
+                    if (url) {
+                        writer.write({
+                            type: 'source-url',
+                            sourceId: meta.pmid || `source-${Math.random().toString(36).slice(2)}`,
+                            url,
+                            title,
+                        });
+                    }
+                }
+
+                // Merge the LLM text stream
+                writer.merge(result.toUIMessageStream({
+                    sendSources: false,
+                    sendReasoning: true,
+                }));
+            },
+        });
+
+        return createUIMessageStreamResponse({ stream });
+    }
+
+    // No sources — regular stream response
     return result.toUIMessageStreamResponse({
         sendSources: true,
         sendReasoning: true,
