@@ -7,7 +7,6 @@ requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
     "chromadb>=1.5.1",
-    "crawl4ai>=0.8.0",
     "fastapi>=0.129.2",
     "httpx>=0.28.1",
     "langchain-text-splitters>=1.1.1",

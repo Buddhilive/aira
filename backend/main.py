@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from db.database import init_db
-from api.crawler import router as crawler_router
 from api.vector import router as vector_router
 from services.task_manager import task_manager, TaskStatus
 from services.embedding import embedding_service
@@ -44,7 +43,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Aira Backend", lifespan=lifespan)
 
 # Include routers
-app.include_router(crawler_router)
 app.include_router(vector_router)
 
 

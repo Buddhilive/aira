@@ -72,17 +72,7 @@ const data = {
         },
       ],
     },
-    {
-      title: "Crawler",
-      url: "/crawler",
-      icon: Globe,
-      items: [
-        {
-          title: "Manage",
-          url: "/crawler",
-        },
-      ],
-    },
+
     {
       title: "Models",
       url: "#",
