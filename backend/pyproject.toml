@@ -6,10 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
-    "chromadb>=1.5.1",
     "fastapi>=0.129.2",
     "httpx>=0.28.1",
-    "langchain-text-splitters>=1.1.1",
     "packaging>=26.0",
     "sqlalchemy>=2.0.46",
     "sse-starlette>=3.2.0",
