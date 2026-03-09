@@ -39,6 +39,7 @@ import { SpeechInput } from "@/components/ai-elements/speech-input";
 import { Source, Sources, SourcesContent, SourcesTrigger } from "@/components/ai-elements/sources";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import { CitedReferences, type SourceInfo } from "@/components/cited-text";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import {
     Tooltip,
@@ -291,6 +292,18 @@ export default function ChatPage() {
                                                     return null;
                                                 })}
                                             </MessageContent>
+                                            {uniqueSources.length > 0 && (() => {
+                                                const sourceInfos: SourceInfo[] = uniqueSources.map((s: any) => ({
+                                                    url: s.url,
+                                                    title: s.title || s.url,
+                                                    sourceId: s.sourceId || '',
+                                                }));
+                                                const fullText = message.parts
+                                                    .filter((p: any) => p.type === 'text')
+                                                    .map((p: any) => p.text)
+                                                    .join('');
+                                                return <CitedReferences text={fullText} sources={sourceInfos} />;
+                                            })()}
                                         </div>
                                     </Message>
                                 </MessageBranchContent>
