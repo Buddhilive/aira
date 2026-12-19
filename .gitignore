@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IntelliJ IDEA / Android Studio
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+local.properties
+
+# Kotlin / JVM
+*.class
+hs_err_pid*
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
