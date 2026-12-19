@@ -1,178 +1,111 @@
 package com.buddhilive.aira
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import com.buddhilive.aira.model.ModelDownloadStatus
+import com.buddhilive.aira.model.ThemeMode
+import com.buddhilive.aira.state.ChatStateHolder
+import com.buddhilive.aira.ui.components.ChatComposer
+import com.buddhilive.aira.ui.components.ChatMessageArea
+import com.buddhilive.aira.ui.components.ChatTopBar
+import com.buddhilive.aira.ui.components.SettingsDialog
+import com.buddhilive.aira.ui.components.Sidebar
 import com.buddhilive.aira.ui.theme.AiraTheme
 
 @Composable
 fun App() {
-    var darkTheme by remember { mutableStateOf(false) }
-    var count by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val state = remember { ChatStateHolder(scope) }
     val platform = remember { getPlatform() }
+    val systemDark = isSystemInDarkTheme()
+
+    val darkTheme = when (state.settings.themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
 
     AiraTheme(darkTheme = darkTheme) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 840.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "AIRA",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "Kotlin Multiplatform Desktop Starter",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+            Row(modifier = Modifier.fillMaxSize()) {
+                Sidebar(
+                    conversations = state.sortedConversations,
+                    activeConversationId = state.activeConversationId,
+                    collapsed = state.sidebarCollapsed,
+                    onToggleCollapse = state::toggleSidebar,
+                    onNewChat = state::startNewChat,
+                    onSelectConversation = state::selectConversation,
+                    onRenameConversation = state::renameConversation,
+                    onDeleteConversation = state::deleteConversation,
+                    onOpenSettings = state::openSettings,
+                )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = if (darkTheme) "Dark" else "Light",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Switch(
-                            checked = darkTheme,
-                            onCheckedChange = { darkTheme = it },
-                        )
-                    }
-                }
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Spacer(modifier = Modifier.height(24.dp))
-                HorizontalDivider(modifier = Modifier.widthIn(max = 840.dp))
-                Spacer(modifier = Modifier.height(32.dp))
-
-                // Content cards
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 840.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.background),
                 ) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = "Runtime Environment",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            InfoRow(label = "Operating System", value = platform.name)
-                            InfoRow(label = "OS Version", value = platform.osVersion)
-                            InfoRow(label = "Architecture", value = platform.architecture)
-                            InfoRow(label = "JVM Runtime", value = platform.runtimeVersion)
-                        }
-                    }
+                    val active = state.activeConversation
+                    ChatTopBar(
+                        title = active?.title ?: "New Chat",
+                        isModelReady = state.modelDownloadStatus == ModelDownloadStatus.READY,
+                    )
 
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            Text(
-                                text = "Interactive State",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Button clicks: $count",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Button(onClick = { count++ }) {
-                                    Text("Increment")
-                                }
-                                OutlinedButton(
-                                    onClick = { count = 0 },
-                                    enabled = count > 0,
-                                ) {
-                                    Text("Reset")
-                                }
-                            }
-                        }
-                    }
+                    ChatMessageArea(
+                        conversationId = active?.id,
+                        messages = active?.messages.orEmpty(),
+                        streamingMessageId = state.streamingMessageId,
+                        onSelectPrompt = state::sendPromptText,
+                        onRegenerate = state::regenerateLastResponse,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    ChatComposer(
+                        inputText = state.inputText,
+                        attachments = state.pendingAttachments,
+                        isStreaming = state.isStreaming,
+                        onInputChange = state::updateInput,
+                        onPickAttachments = state::attachFilesFromPicker,
+                        onRemoveAttachment = state::removePendingAttachment,
+                        onSend = state::sendCurrentMessage,
+                        onStop = state::stopStreaming,
+                    )
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+            if (state.showSettingsDialog) {
+                SettingsDialog(
+                    settings = state.settings,
+                    downloadStatus = state.modelDownloadStatus,
+                    downloadProgress = state.modelDownloadProgress,
+                    platform = platform,
+                    chatCount = state.conversations.size,
+                    onDismiss = state::closeSettings,
+                    onThemeModeChange = state::updateThemeMode,
+                    onHfTokenChange = state::updateHfToken,
+                    onStartModelDownload = state::startMockModelDownload,
+                    onCancelModelDownload = state::cancelMockModelDownload,
+                    onRemoveModel = state::removeMockModel,
+                    onClearAllChats = state::clearAllChats,
+                )
+            }
+        }
     }
 }

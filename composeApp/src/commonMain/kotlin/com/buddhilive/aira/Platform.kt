@@ -1,5 +1,7 @@
 package com.buddhilive.aira
 
+import com.buddhilive.aira.model.AttachedFile
+
 interface Platform {
     val name: String
     val osVersion: String
@@ -8,3 +10,13 @@ interface Platform {
 }
 
 expect fun getPlatform(): Platform
+
+expect fun currentTimeMillis(): Long
+
+expect fun pickAttachments(): List<AttachedFile>
+
+expect fun readPersistedStateJson(): String?
+
+expect fun writePersistedStateJson(json: String)
+
+expect fun openExternalUrl(url: String)
