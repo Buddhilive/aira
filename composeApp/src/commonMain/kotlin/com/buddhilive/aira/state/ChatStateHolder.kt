@@ -1,21 +1,36 @@
 package com.buddhilive.aira.state
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.buddhilive.aira.currentTimeMillis
 import com.buddhilive.aira.data.AiraStore
 import com.buddhilive.aira.data.MockData
+import com.buddhilive.aira.deleteInstalledModel
+import com.buddhilive.aira.deletePartialModelFiles
+import com.buddhilive.aira.downloadModelFile
+import com.buddhilive.aira.inspectLocalModel
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.ChatMessage
 import com.buddhilive.aira.model.Conversation
+import com.buddhilive.aira.model.HfTokenValidationStatus
+import com.buddhilive.aira.model.MEDGEMMA_MODEL_REPO
 import com.buddhilive.aira.model.MessageRole
+import com.buddhilive.aira.model.ModelDownloadError
+import com.buddhilive.aira.model.ModelDownloadErrorKind
+import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.ModelDownloadStatus
+import com.buddhilive.aira.model.ModelFileMetadata
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.ThemeMode
+import com.buddhilive.aira.model.TokenValidationResult
 import com.buddhilive.aira.pickAttachments
+import com.buddhilive.aira.validateHfTokenAndRepo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,7 +69,47 @@ class ChatStateHolder(
     var modelDownloadProgress by mutableFloatStateOf(0f)
         private set
 
+    var bytesDownloaded by mutableLongStateOf(0L)
+        private set
+
+    var totalDownloadBytes by mutableLongStateOf(0L)
+        private set
+
+    var downloadSpeedBps by mutableDoubleStateOf(0.0)
+        private set
+
+    var downloadEtaSeconds by mutableStateOf<Long?>(null)
+        private set
+
+    var modelDownloadError by mutableStateOf<ModelDownloadError?>(null)
+        private set
+
+    var modelsDirPath by mutableStateOf("")
+        private set
+
+    var installedModelFilename by mutableStateOf<String?>(null)
+        private set
+
+    var installedModelSizeBytes by mutableLongStateOf(0L)
+        private set
+
+    var partialModelSizeBytes by mutableLongStateOf(0L)
+        private set
+
+    var tokenValidationStatus by mutableStateOf(HfTokenValidationStatus.IDLE)
+        private set
+
+    var tokenValidationMessage by mutableStateOf<String?>(null)
+        private set
+
+    var verifiedHfUsername by mutableStateOf<String?>(null)
+        private set
+
+    var discoveredModelMetadata by mutableStateOf<ModelFileMetadata?>(null)
+        private set
+
     private var streamingJob: Job? = null
+    private var validationJob: Job? = null
     private var downloadJob: Job? = null
     private var nextIdCounter = 1L
 
@@ -67,23 +122,67 @@ class ChatStateHolder(
     val isStreaming: Boolean
         get() = streamingMessageId != null
 
+    val isModelReady: Boolean
+        get() = modelDownloadStatus == ModelDownloadStatus.READY && installedModelFilename != null
+
+    val isDownloadActive: Boolean
+        get() = modelDownloadStatus == ModelDownloadStatus.DOWNLOADING ||
+            modelDownloadStatus == ModelDownloadStatus.CHECKING
+
     init {
         val loaded = AiraStore.load()
         if (loaded != null) {
             conversations = loaded.conversations
             settings = loaded.settings
             sidebarCollapsed = loaded.sidebarCollapsed
-            modelDownloadStatus = if (loaded.settings.medGemmaDownloaded) {
-                ModelDownloadStatus.READY
-            } else {
-                ModelDownloadStatus.IDLE
-            }
             activeConversationId = loaded.conversations.maxByOrNull { it.updatedAtMs }?.id
         } else {
             val samples = MockData.initialConversations()
             conversations = samples
             activeConversationId = samples.firstOrNull()?.id
             persist()
+        }
+        refreshLocalModelState()
+    }
+
+    fun refreshLocalModelState() {
+        val local = inspectLocalModel()
+        modelsDirPath = local.modelsDir
+        if (local.installedFile != null) {
+            installedModelFilename = local.installedFile
+            installedModelSizeBytes = local.installedSizeBytes
+            partialModelSizeBytes = 0L
+            modelDownloadStatus = ModelDownloadStatus.READY
+            modelDownloadProgress = 1f
+            bytesDownloaded = local.installedSizeBytes
+            totalDownloadBytes = local.installedSizeBytes
+            modelDownloadError = null
+            if (!settings.medGemmaDownloaded) {
+                settings = settings.copy(medGemmaDownloaded = true)
+                persist()
+            }
+        } else {
+            installedModelFilename = null
+            installedModelSizeBytes = 0L
+            partialModelSizeBytes = local.partialSizeBytes
+            if (!isDownloadActive) {
+                modelDownloadStatus = if (local.partialSizeBytes > 0L) {
+                    ModelDownloadStatus.PAUSED
+                } else {
+                    ModelDownloadStatus.IDLE
+                }
+                bytesDownloaded = local.partialSizeBytes
+                totalDownloadBytes = discoveredModelMetadata?.sizeBytes ?: 0L
+                modelDownloadProgress = if (totalDownloadBytes > 0L && bytesDownloaded > 0L) {
+                    (bytesDownloaded.toDouble() / totalDownloadBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            }
+            if (settings.medGemmaDownloaded) {
+                settings = settings.copy(medGemmaDownloaded = false)
+                persist()
+            }
         }
     }
 
@@ -120,6 +219,7 @@ class ChatStateHolder(
     }
 
     fun attachFilesFromPicker() {
+        if (!isModelReady) return
         val picked = pickAttachments()
         if (picked.isNotEmpty()) {
             pendingAttachments = pendingAttachments + picked
@@ -170,12 +270,13 @@ class ChatStateHolder(
     }
 
     fun sendPromptText(prompt: String) {
+        if (!isModelReady) return
         inputText = prompt
         sendCurrentMessage()
     }
 
     fun sendCurrentMessage() {
-        if (isStreaming) return
+        if (!isModelReady || isStreaming) return
         val prompt = inputText.trim()
         val attachments = pendingAttachments
         if (prompt.isEmpty() && attachments.isEmpty()) return
@@ -239,7 +340,7 @@ class ChatStateHolder(
     }
 
     fun regenerateLastResponse() {
-        if (isStreaming) return
+        if (!isModelReady || isStreaming) return
         val conv = activeConversation ?: return
         val lastUserIndex = conv.messages.indexOfLast { it.role == MessageRole.USER }
         if (lastUserIndex == -1) return
@@ -283,7 +384,6 @@ class ChatStateHolder(
 
         streamingJob = scope.launch {
             try {
-                // Brief initial thinking delay
                 delay(220)
                 val chunkSize = 18
                 var cursor = 0
@@ -332,40 +432,223 @@ class ChatStateHolder(
     }
 
     fun updateHfToken(token: String) {
-        settings = settings.copy(hfToken = token.trim())
+        if (isDownloadActive) return
+        val cleaned = token.trim()
+        if (cleaned == settings.hfToken) return
+        settings = settings.copy(hfToken = cleaned)
+        tokenValidationStatus = HfTokenValidationStatus.IDLE
+        tokenValidationMessage = null
+        verifiedHfUsername = null
+        if (modelDownloadStatus == ModelDownloadStatus.ERROR) {
+            modelDownloadError = null
+            modelDownloadStatus = if (partialModelSizeBytes > 0L) {
+                ModelDownloadStatus.PAUSED
+            } else {
+                ModelDownloadStatus.IDLE
+            }
+        }
         persist()
     }
 
-    fun startMockModelDownload() {
-        if (settings.hfToken.isBlank() || modelDownloadStatus == ModelDownloadStatus.DOWNLOADING) return
-        modelDownloadStatus = ModelDownloadStatus.DOWNLOADING
-        modelDownloadProgress = 0f
+    fun verifyHfToken() {
+        val token = settings.hfToken.trim()
+        if (token.isEmpty() || isDownloadActive) return
+        validationJob?.cancel()
+        tokenValidationStatus = HfTokenValidationStatus.VALIDATING
+        tokenValidationMessage = "Verifying token and model access…"
+        verifiedHfUsername = null
 
-        downloadJob?.cancel()
-        downloadJob = scope.launch {
-            var p = 0f
-            while (p < 1f) {
-                delay(120)
-                p = (p + 0.045f).coerceAtMost(1f)
-                modelDownloadProgress = p
-            }
-            modelDownloadStatus = ModelDownloadStatus.READY
-            settings = settings.copy(medGemmaDownloaded = true)
-            persist()
+        validationJob = scope.launch {
+            val result = validateHfTokenAndRepo(token, MEDGEMMA_MODEL_REPO)
+            applyValidationResult(result)
         }
     }
 
-    fun cancelMockModelDownload() {
+    private fun applyValidationResult(result: TokenValidationResult) {
+        when (result) {
+            is TokenValidationResult.Valid -> {
+                tokenValidationStatus = HfTokenValidationStatus.VALID
+                verifiedHfUsername = result.username
+                discoveredModelMetadata = result.model
+                tokenValidationMessage = "Verified as ${result.username} · Access granted"
+                if (!isModelReady && result.model.sizeBytes > 0L) {
+                    totalDownloadBytes = result.model.sizeBytes
+                    if (bytesDownloaded > 0L) {
+                        modelDownloadProgress = (bytesDownloaded.toDouble() / result.model.sizeBytes.toDouble())
+                            .toFloat().coerceIn(0f, 1f)
+                    }
+                }
+            }
+            is TokenValidationResult.InvalidToken -> {
+                tokenValidationStatus = HfTokenValidationStatus.INVALID
+                verifiedHfUsername = null
+                tokenValidationMessage = result.message
+            }
+            is TokenValidationResult.GatedAccessDenied -> {
+                tokenValidationStatus = HfTokenValidationStatus.GATED_ACCESS_DENIED
+                verifiedHfUsername = result.username
+                tokenValidationMessage = result.message
+            }
+            is TokenValidationResult.NetworkError -> {
+                tokenValidationStatus = HfTokenValidationStatus.ERROR
+                tokenValidationMessage = result.message
+            }
+        }
+    }
+
+    fun startModelDownload() {
+        val token = settings.hfToken.trim()
+        if (token.isEmpty() || isDownloadActive || isModelReady) return
+
+        validationJob?.cancel()
+        downloadJob?.cancel()
+        modelDownloadError = null
+        downloadSpeedBps = 0.0
+        downloadEtaSeconds = null
+        modelDownloadStatus = ModelDownloadStatus.CHECKING
+
+        downloadJob = scope.launch {
+            try {
+                // Always verify token + discover model file & size before starting download
+                tokenValidationStatus = HfTokenValidationStatus.VALIDATING
+                tokenValidationMessage = "Checking token and model access…"
+
+                val validation = validateHfTokenAndRepo(token, MEDGEMMA_MODEL_REPO)
+                applyValidationResult(validation)
+
+                val meta = when (validation) {
+                    is TokenValidationResult.Valid -> validation.model
+                    is TokenValidationResult.InvalidToken -> {
+                        modelDownloadError = ModelDownloadError(
+                            kind = ModelDownloadErrorKind.INVALID_TOKEN,
+                            message = validation.message,
+                            httpStatus = 401,
+                        )
+                        modelDownloadStatus = ModelDownloadStatus.ERROR
+                        return@launch
+                    }
+                    is TokenValidationResult.GatedAccessDenied -> {
+                        modelDownloadError = ModelDownloadError(
+                            kind = ModelDownloadErrorKind.GATED_ACCESS_DENIED,
+                            message = validation.message,
+                            httpStatus = 403,
+                        )
+                        modelDownloadStatus = ModelDownloadStatus.ERROR
+                        return@launch
+                    }
+                    is TokenValidationResult.NetworkError -> {
+                        modelDownloadError = ModelDownloadError(
+                            kind = ModelDownloadErrorKind.NETWORK,
+                            message = validation.message,
+                            httpStatus = validation.httpStatus,
+                        )
+                        modelDownloadStatus = ModelDownloadStatus.ERROR
+                        return@launch
+                    }
+                }
+
+                modelDownloadStatus = ModelDownloadStatus.DOWNLOADING
+                totalDownloadBytes = meta.sizeBytes
+
+                val result = downloadModelFile(
+                    token = token,
+                    repo = MEDGEMMA_MODEL_REPO,
+                    filename = meta.filename,
+                    expectedSizeBytes = meta.sizeBytes,
+                    onProgress = { snapshot ->
+                        scope.launch {
+                            if (modelDownloadStatus == ModelDownloadStatus.DOWNLOADING) {
+                                bytesDownloaded = snapshot.bytesDownloaded
+                                if (snapshot.totalBytes > 0L) {
+                                    totalDownloadBytes = snapshot.totalBytes
+                                }
+                                modelDownloadProgress = snapshot.fraction
+                                downloadSpeedBps = snapshot.bytesPerSecond
+                                downloadEtaSeconds = snapshot.etaSeconds
+                                partialModelSizeBytes = snapshot.bytesDownloaded
+                            }
+                        }
+                    },
+                )
+
+                when (result) {
+                    is ModelDownloadResult.Success -> {
+                        installedModelFilename = result.filename
+                        installedModelSizeBytes = result.sizeBytes
+                        partialModelSizeBytes = 0L
+                        bytesDownloaded = result.sizeBytes
+                        totalDownloadBytes = result.sizeBytes
+                        modelDownloadProgress = 1f
+                        downloadSpeedBps = 0.0
+                        downloadEtaSeconds = 0L
+                        modelDownloadError = null
+                        modelDownloadStatus = ModelDownloadStatus.READY
+                        settings = settings.copy(medGemmaDownloaded = true)
+                        persist()
+                    }
+                    is ModelDownloadResult.Failure -> {
+                        modelDownloadError = result.error
+                        modelDownloadStatus = ModelDownloadStatus.ERROR
+                        downloadSpeedBps = 0.0
+                        downloadEtaSeconds = null
+                        when (result.error.kind) {
+                            ModelDownloadErrorKind.INVALID_TOKEN -> {
+                                tokenValidationStatus = HfTokenValidationStatus.INVALID
+                                tokenValidationMessage = result.error.message
+                            }
+                            ModelDownloadErrorKind.GATED_ACCESS_DENIED -> {
+                                tokenValidationStatus = HfTokenValidationStatus.GATED_ACCESS_DENIED
+                                tokenValidationMessage = result.error.message
+                            }
+                            else -> Unit
+                        }
+                        val local = inspectLocalModel()
+                        partialModelSizeBytes = local.partialSizeBytes
+                        bytesDownloaded = local.partialSizeBytes
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                modelDownloadError = ModelDownloadError(
+                    kind = ModelDownloadErrorKind.UNKNOWN,
+                    message = e.message ?: "Unexpected download error.",
+                )
+                modelDownloadStatus = ModelDownloadStatus.ERROR
+            }
+        }
+    }
+
+    fun cancelModelDownload() {
         downloadJob?.cancel()
         downloadJob = null
+        deletePartialModelFiles()
+        partialModelSizeBytes = 0L
+        bytesDownloaded = 0L
         modelDownloadProgress = 0f
+        downloadSpeedBps = 0.0
+        downloadEtaSeconds = null
+        modelDownloadError = null
         modelDownloadStatus = ModelDownloadStatus.IDLE
     }
 
-    fun removeMockModel() {
+    fun removeModel() {
         downloadJob?.cancel()
         downloadJob = null
+        val filename = installedModelFilename
+        if (filename != null) {
+            deleteInstalledModel(filename)
+        }
+        deletePartialModelFiles()
+        installedModelFilename = null
+        installedModelSizeBytes = 0L
+        partialModelSizeBytes = 0L
+        bytesDownloaded = 0L
+        totalDownloadBytes = discoveredModelMetadata?.sizeBytes ?: 0L
         modelDownloadProgress = 0f
+        downloadSpeedBps = 0.0
+        downloadEtaSeconds = null
+        modelDownloadError = null
         modelDownloadStatus = ModelDownloadStatus.IDLE
         settings = settings.copy(medGemmaDownloaded = false)
         persist()

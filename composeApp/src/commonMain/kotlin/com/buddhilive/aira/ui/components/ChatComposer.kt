@@ -48,6 +48,7 @@ fun ChatComposer(
     inputText: String,
     attachments: List<AttachedFile>,
     isStreaming: Boolean,
+    enabled: Boolean = true,
     onInputChange: (String) -> Unit,
     onPickAttachments: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -55,7 +56,7 @@ fun ChatComposer(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canSend = !isStreaming && (inputText.isNotBlank() || attachments.isNotEmpty())
+    val canSend = enabled && !isStreaming && (inputText.isNotBlank() || attachments.isNotEmpty())
 
     Column(
         modifier = modifier
@@ -104,12 +105,17 @@ fun ChatComposer(
                 ) {
                     IconButton(
                         onClick = onPickAttachments,
+                        enabled = enabled,
                         modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.AttachFile,
                             contentDescription = "Attach file",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (enabled) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            },
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -123,7 +129,11 @@ fun ChatComposer(
                     ) {
                         if (inputText.isEmpty()) {
                             Text(
-                                text = "Message AIRA… (Enter to send, Shift+Enter for new line)",
+                                text = if (enabled) {
+                                    "Message AIRA… (Enter to send, Shift+Enter for new line)"
+                                } else {
+                                    "Download the MedGemma model in Settings to start chatting…"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                 maxLines = 1,
@@ -134,6 +144,7 @@ fun ChatComposer(
                         BasicTextField(
                             value = inputText,
                             onValueChange = onInputChange,
+                            enabled = enabled,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 lineHeight = 22.sp,

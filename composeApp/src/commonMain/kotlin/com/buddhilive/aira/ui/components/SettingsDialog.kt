@@ -23,15 +23,19 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,16 +62,23 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.buddhilive.aira.Platform
 import com.buddhilive.aira.model.AppSettings
+import com.buddhilive.aira.model.HfTokenValidationStatus
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_REPO
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_SIZE_LABEL
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_URL
+import com.buddhilive.aira.model.ModelDownloadError
+import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.ThemeMode
+import com.buddhilive.aira.model.formatBytes
+import com.buddhilive.aira.model.formatEta
+import com.buddhilive.aira.model.formatSpeed
 import com.buddhilive.aira.openExternalUrl
 
 @Composable
@@ -75,11 +86,23 @@ fun SettingsDialog(
     settings: AppSettings,
     downloadStatus: ModelDownloadStatus,
     downloadProgress: Float,
+    bytesDownloaded: Long,
+    totalDownloadBytes: Long,
+    downloadSpeedBps: Double,
+    downloadEtaSeconds: Long?,
+    downloadError: ModelDownloadError?,
+    tokenValidationStatus: HfTokenValidationStatus,
+    tokenValidationMessage: String?,
+    installedModelFilename: String?,
+    installedModelSizeBytes: Long,
+    partialModelSizeBytes: Long,
+    modelsDirPath: String,
     platform: Platform,
     chatCount: Int,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onHfTokenChange: (String) -> Unit,
+    onVerifyHfToken: () -> Unit,
     onStartModelDownload: () -> Unit,
     onCancelModelDownload: () -> Unit,
     onRemoveModel: () -> Unit,
@@ -87,6 +110,11 @@ fun SettingsDialog(
 ) {
     var showToken by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmRemoveModel by remember { mutableStateOf(false) }
+
+    val isDownloadingOrChecking = downloadStatus == ModelDownloadStatus.DOWNLOADING ||
+        downloadStatus == ModelDownloadStatus.CHECKING
+    val hasToken = settings.hfToken.isNotBlank()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -95,8 +123,8 @@ fun SettingsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .widthIn(max = 620.dp)
-                .heightIn(max = 760.dp)
+                .widthIn(max = 640.dp)
+                .heightIn(max = 780.dp)
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant,
@@ -168,44 +196,106 @@ fun SettingsDialog(
                         icon = Icons.Outlined.Key,
                         title = "Hugging Face & Local Model",
                     ) {
-                        OutlinedTextField(
-                            value = settings.hfToken,
-                            onValueChange = onHfTokenChange,
-                            label = { Text("HF_TOKEN") },
-                            placeholder = { Text("hf_xxxxxxxxxxxxxxxxxxxxxxxx") },
-                            singleLine = true,
-                            visualTransformation = if (showToken) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showToken = !showToken }) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            OutlinedTextField(
+                                value = settings.hfToken,
+                                onValueChange = onHfTokenChange,
+                                enabled = !isDownloadingOrChecking,
+                                label = { Text("HF_TOKEN") },
+                                placeholder = { Text("hf_xxxxxxxxxxxxxxxxxxxxxxxx") },
+                                singleLine = true,
+                                isError = tokenValidationStatus == HfTokenValidationStatus.INVALID ||
+                                    tokenValidationStatus == HfTokenValidationStatus.GATED_ACCESS_DENIED,
+                                visualTransformation = if (showToken) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showToken = !showToken }) {
+                                        Icon(
+                                            imageVector = if (showToken) {
+                                                Icons.Outlined.VisibilityOff
+                                            } else {
+                                                Icons.Outlined.Visibility
+                                            },
+                                            contentDescription = if (showToken) "Hide token" else "Show token",
+                                        )
+                                    }
+                                },
+                                supportingText = {
+                                    val msg = tokenValidationMessage
+                                    if (msg != null) {
+                                        Text(
+                                            text = msg,
+                                            color = when (tokenValidationStatus) {
+                                                HfTokenValidationStatus.VALID -> MaterialTheme.colorScheme.primary
+                                                HfTokenValidationStatus.INVALID,
+                                                HfTokenValidationStatus.GATED_ACCESS_DENIED,
+                                                HfTokenValidationStatus.ERROR,
+                                                -> MaterialTheme.colorScheme.error
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    } else {
+                                        Text(
+                                            if (isDownloadingOrChecking) {
+                                                "Token is locked while a download is in progress."
+                                            } else {
+                                                "Required to download gated MedGemma weights. Stored locally in ~/.aira/state.json."
+                                            },
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            OutlinedButton(
+                                onClick = onVerifyHfToken,
+                                enabled = hasToken &&
+                                    !isDownloadingOrChecking &&
+                                    tokenValidationStatus != HfTokenValidationStatus.VALIDATING,
+                                modifier = Modifier.padding(top = 8.dp).height(52.dp),
+                            ) {
+                                if (tokenValidationStatus == HfTokenValidationStatus.VALIDATING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
                                     Icon(
-                                        imageVector = if (showToken) {
-                                            Icons.Outlined.VisibilityOff
-                                        } else {
-                                            Icons.Outlined.Visibility
-                                        },
-                                        contentDescription = if (showToken) "Hide token" else "Show token",
+                                        imageVector = Icons.Outlined.VerifiedUser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
-                            },
-                            supportingText = {
-                                Text("Required to download gated MedGemma weights. Stored locally in ~/.aira/state.json.")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verify")
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(6.dp))
 
                         MedGemmaDownloadCard(
-                            hasToken = settings.hfToken.isNotBlank(),
+                            hasToken = hasToken,
                             status = downloadStatus,
                             progress = downloadProgress,
+                            bytesDownloaded = bytesDownloaded,
+                            totalDownloadBytes = totalDownloadBytes,
+                            downloadSpeedBps = downloadSpeedBps,
+                            downloadEtaSeconds = downloadEtaSeconds,
+                            downloadError = downloadError,
+                            installedModelFilename = installedModelFilename,
+                            installedModelSizeBytes = installedModelSizeBytes,
+                            partialModelSizeBytes = partialModelSizeBytes,
+                            modelsDirPath = modelsDirPath,
                             onDownload = onStartModelDownload,
                             onCancel = onCancelModelDownload,
-                            onRemove = onRemoveModel,
+                            onRemove = { confirmRemoveModel = true },
                         )
                     }
 
@@ -327,6 +417,37 @@ fun SettingsDialog(
             },
         )
     }
+
+    if (confirmRemoveModel) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveModel = false },
+            title = { Text("Remove downloaded model?") },
+            text = {
+                val fileDesc = installedModelFilename ?: "the MedGemma model file"
+                val sizeDesc = if (installedModelSizeBytes > 0L) " (${formatBytes(installedModelSizeBytes)})" else ""
+                Text("This will delete $fileDesc$sizeDesc from $modelsDirPath. Chat will be disabled until the model is downloaded again.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRemoveModel = false
+                        onRemoveModel()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveModel = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -365,22 +486,29 @@ private fun MedGemmaDownloadCard(
     hasToken: Boolean,
     status: ModelDownloadStatus,
     progress: Float,
+    bytesDownloaded: Long,
+    totalDownloadBytes: Long,
+    downloadSpeedBps: Double,
+    downloadEtaSeconds: Long?,
+    downloadError: ModelDownloadError?,
+    installedModelFilename: String?,
+    installedModelSizeBytes: Long,
+    partialModelSizeBytes: Long,
+    modelsDirPath: String,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val borderColor = when (status) {
+        ModelDownloadStatus.READY -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+        ModelDownloadStatus.ERROR -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .border(
-                1.dp,
-                if (status == ModelDownloadStatus.READY) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant
-                },
-                RoundedCornerShape(12.dp),
-            ),
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp)),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
     ) {
@@ -443,11 +571,27 @@ private fun MedGemmaDownloadCard(
                 }
             }
 
+            if (modelsDirPath.isNotBlank()) {
+                Text(
+                    text = "Location: $modelsDirPath",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
             when (status) {
                 ModelDownloadStatus.IDLE -> {
+                    val sizeHint = if (totalDownloadBytes > 0L) {
+                        "Download size: ${formatBytes(totalDownloadBytes)}."
+                    } else {
+                        "Estimated download size: $MEDGEMMA_MODEL_SIZE_LABEL."
+                    }
                     Text(
                         text = if (hasToken) {
-                            "Estimated download size: $MEDGEMMA_MODEL_SIZE_LABEL (simulated download)."
+                            "$sizeHint Click Download Model to verify access and start."
                         } else {
                             "Enter a valid HF_TOKEN above to enable downloading this model."
                         },
@@ -477,27 +621,14 @@ private fun MedGemmaDownloadCard(
                     }
                 }
 
-                ModelDownloadStatus.DOWNLOADING -> {
-                    val percent = (progress * 100).toInt().coerceIn(0, 100)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "Downloading model weights (mock)…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "$percent%",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                ModelDownloadStatus.CHECKING -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Verifying Hugging Face token and model access…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                         LinearProgressIndicator(
-                            progress = { progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                         )
                     }
@@ -511,6 +642,199 @@ private fun MedGemmaDownloadCard(
                     }
                 }
 
+                ModelDownloadStatus.DOWNLOADING -> {
+                    val percent = (progress * 100).toInt().coerceIn(0, 100)
+                    val bytesLabel = if (totalDownloadBytes > 0L) {
+                        "${formatBytes(bytesDownloaded)} / ${formatBytes(totalDownloadBytes)}"
+                    } else {
+                        formatBytes(bytesDownloaded)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Downloading model weights…",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "$percent%",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = bytesLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${formatSpeed(downloadSpeedBps)} · ETA ${formatEta(downloadEtaSeconds)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(onClick = onCancel) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+
+                ModelDownloadStatus.PAUSED -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val sizeInfo = if (totalDownloadBytes > 0L) {
+                            "${formatBytes(partialModelSizeBytes)} of ${formatBytes(totalDownloadBytes)} downloaded."
+                        } else {
+                            "${formatBytes(partialModelSizeBytes)} downloaded."
+                        }
+                        Text(
+                            text = "Partial download found — $sizeInfo Resume when ready.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (totalDownloadBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = onCancel,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                        ) {
+                            Text("Discard Partial")
+                        }
+                        Button(
+                            onClick = onDownload,
+                            enabled = hasToken,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Resume Download")
+                        }
+                    }
+                }
+
+                ModelDownloadStatus.ERROR -> {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val title = when (downloadError?.kind) {
+                                    ModelDownloadErrorKind.INVALID_TOKEN -> "Invalid HF_TOKEN"
+                                    ModelDownloadErrorKind.GATED_ACCESS_DENIED -> "Model agreement required"
+                                    ModelDownloadErrorKind.DISK_SPACE -> "Storage error"
+                                    ModelDownloadErrorKind.VERIFICATION_FAILED -> "Verification failed"
+                                    ModelDownloadErrorKind.NETWORK -> "Download interrupted"
+                                    else -> "Download failed"
+                                }
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Text(
+                                    text = downloadError?.message ?: "An unexpected error occurred.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                if (partialModelSizeBytes > 0L) {
+                                    Text(
+                                        text = "Saved ${formatBytes(partialModelSizeBytes)} for resume.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (partialModelSizeBytes > 0L) {
+                            TextButton(
+                                onClick = onCancel,
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                            ) {
+                                Text("Discard Partial")
+                            }
+                        }
+                        if (downloadError?.kind == ModelDownloadErrorKind.GATED_ACCESS_DENIED) {
+                            OutlinedButton(
+                                onClick = { openExternalUrl(MEDGEMMA_MODEL_URL) },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Open Hugging Face")
+                            }
+                        }
+                        Button(
+                            onClick = onDownload,
+                            enabled = hasToken,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+
                 ModelDownloadStatus.READY -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -520,6 +844,7 @@ private fun MedGemmaDownloadCard(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
@@ -527,12 +852,24 @@ private fun MedGemmaDownloadCard(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = "Ready (Mocked locally)",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            Column {
+                                Text(
+                                    text = "Installed locally",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (installedModelFilename != null) {
+                                    Text(
+                                        text = "$installedModelFilename (${formatBytes(installedModelSizeBytes)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                         TextButton(
                             onClick = onRemove,

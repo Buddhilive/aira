@@ -18,8 +18,94 @@ enum class MessageRole {
 @Serializable
 enum class ModelDownloadStatus {
     IDLE,
+    CHECKING,
     DOWNLOADING,
+    PAUSED,
+    ERROR,
     READY,
+}
+
+enum class HfTokenValidationStatus {
+    IDLE,
+    VALIDATING,
+    VALID,
+    INVALID,
+    GATED_ACCESS_DENIED,
+    ERROR,
+}
+
+enum class ModelDownloadErrorKind {
+    INVALID_TOKEN,
+    GATED_ACCESS_DENIED,
+    NETWORK,
+    DISK_SPACE,
+    VERIFICATION_FAILED,
+    UNKNOWN,
+}
+
+data class ModelDownloadError(
+    val kind: ModelDownloadErrorKind,
+    val message: String,
+    val httpStatus: Int? = null,
+)
+
+data class ModelFileMetadata(
+    val filename: String,
+    val sizeBytes: Long,
+)
+
+data class LocalModelState(
+    val installedFile: String? = null,
+    val installedSizeBytes: Long = 0L,
+    val partialFile: String? = null,
+    val partialSizeBytes: Long = 0L,
+    val modelsDir: String = "",
+)
+
+data class DownloadProgressSnapshot(
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+    val bytesPerSecond: Double,
+    val etaSeconds: Long?,
+) {
+    val fraction: Float
+        get() = if (totalBytes > 0L) {
+            (bytesDownloaded.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}
+
+sealed interface TokenValidationResult {
+    data class Valid(
+        val username: String,
+        val model: ModelFileMetadata,
+    ) : TokenValidationResult
+
+    data class InvalidToken(
+        val message: String,
+    ) : TokenValidationResult
+
+    data class GatedAccessDenied(
+        val username: String,
+        val message: String,
+    ) : TokenValidationResult
+
+    data class NetworkError(
+        val message: String,
+        val httpStatus: Int? = null,
+    ) : TokenValidationResult
+}
+
+sealed interface ModelDownloadResult {
+    data class Success(
+        val filename: String,
+        val sizeBytes: Long,
+    ) : ModelDownloadResult
+
+    data class Failure(
+        val error: ModelDownloadError,
+    ) : ModelDownloadResult
 }
 
 @Serializable

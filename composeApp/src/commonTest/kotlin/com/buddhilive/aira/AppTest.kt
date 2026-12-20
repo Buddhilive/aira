@@ -1,6 +1,10 @@
 package com.buddhilive.aira
 
 import com.buddhilive.aira.data.MockData
+import com.buddhilive.aira.model.DownloadProgressSnapshot
+import com.buddhilive.aira.model.formatBytes
+import com.buddhilive.aira.model.formatEta
+import com.buddhilive.aira.model.formatSpeed
 import com.buddhilive.aira.ui.components.MarkdownBlock
 import com.buddhilive.aira.ui.components.parseMarkdownBlocks
 import kotlin.test.Test
@@ -50,5 +54,43 @@ class AppTest {
         val conversations = MockData.initialConversations()
         assertTrue(conversations.size >= 3, "Expected at least 3 seeded conversations")
         assertTrue(conversations.all { it.messages.isNotEmpty() })
+    }
+
+    @Test
+    fun downloadFormattingProducesExpectedLabels() {
+        assertEquals("0 B", formatBytes(0L))
+        assertEquals("512 B", formatBytes(512L))
+        assertEquals("1.5 KB", formatBytes(1536L))
+        assertEquals("2.5 MB", formatBytes((2.5 * 1024 * 1024).toLong()))
+        assertEquals("2.6 GB", formatBytes((2.6 * 1024 * 1024 * 1024).toLong()))
+
+        assertEquals("—", formatSpeed(0.0))
+        assertEquals("10.0 MB/s", formatSpeed(10.0 * 1024 * 1024))
+
+        assertEquals("Calculating…", formatEta(null))
+        assertEquals("45s", formatEta(45L))
+        assertEquals("2m 05s", formatEta(125L))
+        assertEquals("1h 05m", formatEta(3900L))
+    }
+
+    @Test
+    fun downloadProgressSnapshotClampsFraction() {
+        val half = DownloadProgressSnapshot(bytesDownloaded = 50L, totalBytes = 100L, bytesPerSecond = 10.0, etaSeconds = 5L)
+        assertEquals(0.5f, half.fraction)
+
+        val unknownTotal = DownloadProgressSnapshot(bytesDownloaded = 50L, totalBytes = 0L, bytesPerSecond = 10.0, etaSeconds = null)
+        assertEquals(0f, unknownTotal.fraction)
+
+        val over = DownloadProgressSnapshot(bytesDownloaded = 150L, totalBytes = 100L, bytesPerSecond = 10.0, etaSeconds = 0L)
+        assertEquals(1f, over.fraction)
+    }
+
+    @Test
+    fun litertLmModelsDirPointsToExpectedLocation() {
+        val dir = getLitertLmModelsDir().replace('\\', '/')
+        assertTrue(
+            dir.endsWith("/.litert-lm/models"),
+            "Expected LiteRT-LM models directory to end with /.litert-lm/models, got: $dir",
+        )
     }
 }

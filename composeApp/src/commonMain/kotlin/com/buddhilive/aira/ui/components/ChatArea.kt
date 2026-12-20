@@ -27,11 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MedicalServices
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,15 +57,39 @@ import androidx.compose.ui.unit.dp
 import com.buddhilive.aira.data.MockData
 import com.buddhilive.aira.model.ChatMessage
 import com.buddhilive.aira.model.MessageRole
+import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.PromptSuggestion
 import kotlinx.coroutines.launch
 
 @Composable
 fun ChatTopBar(
     title: String,
-    isModelReady: Boolean,
+    downloadStatus: ModelDownloadStatus,
+    downloadProgress: Float,
+    showDownloadPill: Boolean,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isModelReady = downloadStatus == ModelDownloadStatus.READY
+    val isDownloading = downloadStatus == ModelDownloadStatus.DOWNLOADING ||
+        downloadStatus == ModelDownloadStatus.CHECKING
+
+    val badgeText = when {
+        isModelReady -> "MedGemma Ready"
+        downloadStatus == ModelDownloadStatus.CHECKING -> "Verifying model…"
+        downloadStatus == ModelDownloadStatus.DOWNLOADING && showDownloadPill ->
+            "Downloading ${(downloadProgress * 100).toInt().coerceIn(0, 100)}%"
+        downloadStatus == ModelDownloadStatus.DOWNLOADING -> "Downloading…"
+        downloadStatus == ModelDownloadStatus.PAUSED -> "Download Paused"
+        else -> "Model Not Installed"
+    }
+
+    val dotColor = when {
+        isModelReady -> MaterialTheme.colorScheme.primary
+        isDownloading -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -81,7 +111,14 @@ fun ChatTopBar(
 
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (isDownloading && showDownloadPill) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(enabled = !isModelReady, onClick = onOpenSettings),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -92,15 +129,17 @@ fun ChatTopBar(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isModelReady) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
+                            .background(dotColor),
                     )
                     Text(
-                        text = if (isModelReady) "MedGemma Ready (Mock)" else "Mock Mode",
+                        text = badgeText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (isDownloading && showDownloadPill) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isDownloading && showDownloadPill) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
             }
@@ -110,10 +149,107 @@ fun ChatTopBar(
 }
 
 @Composable
+fun ModelRequiredBanner(
+    downloadStatus: ModelDownloadStatus,
+    downloadProgress: Float,
+    partialBytesLabel: String?,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDownloading = downloadStatus == ModelDownloadStatus.DOWNLOADING
+    val isChecking = downloadStatus == ModelDownloadStatus.CHECKING
+    val percent = (downloadProgress * 100).toInt().coerceIn(0, 100)
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = if (isDownloading || isChecking) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+        },
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isDownloading || isChecking) {
+                            Icons.Outlined.Download
+                        } else {
+                            Icons.Outlined.WarningAmber
+                        },
+                        contentDescription = null,
+                        tint = if (isDownloading || isChecking) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = when {
+                                isDownloading -> "Downloading MedGemma model ($percent%)…"
+                                isChecking -> "Verifying Hugging Face token and model access…"
+                                downloadStatus == ModelDownloadStatus.PAUSED ->
+                                    "Model download paused${if (partialBytesLabel != null) " ($partialBytesLabel saved)" else ""}."
+                                else -> "MedGemma model is not installed."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = when {
+                                isDownloading || isChecking -> "Chat will unlock automatically once installation completes."
+                                else -> "Open Settings to configure HF_TOKEN and download the local model before chatting."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                OutlinedButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.widthIn(min = 6.dp))
+                    Text(if (isDownloading || isChecking) "View Progress" else "Open Settings")
+                }
+            }
+            if (isDownloading) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                )
+            } else if (isChecking) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+@Composable
 fun ChatMessageArea(
     conversationId: String?,
     messages: List<ChatMessage>,
     streamingMessageId: String?,
+    isModelReady: Boolean,
     onSelectPrompt: (String) -> Unit,
     onRegenerate: () -> Unit,
     modifier: Modifier = Modifier,
@@ -121,6 +257,7 @@ fun ChatMessageArea(
     if (messages.isEmpty()) {
         EmptyChatState(
             suggestions = MockData.promptSuggestions,
+            enabled = isModelReady,
             onSelectPrompt = onSelectPrompt,
             modifier = modifier,
         )
@@ -179,7 +316,7 @@ fun ChatMessageArea(
                             MessageRole.ASSISTANT -> AssistantMessageRow(
                                 message = message,
                                 isStreaming = message.id == streamingMessageId,
-                                showRegenerate = index == latestAssistantIndex && streamingMessageId == null,
+                                showRegenerate = isModelReady && index == latestAssistantIndex && streamingMessageId == null,
                                 onRegenerate = onRegenerate,
                             )
                         }
@@ -226,6 +363,7 @@ fun ChatMessageArea(
 @Composable
 private fun EmptyChatState(
     suggestions: List<PromptSuggestion>,
+    enabled: Boolean,
     onSelectPrompt: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -283,6 +421,7 @@ private fun EmptyChatState(
                     rowItems.forEach { suggestion ->
                         SuggestionCard(
                             suggestion = suggestion,
+                            enabled = enabled,
                             onClick = { onSelectPrompt(suggestion.prompt) },
                             modifier = Modifier.weight(1f),
                         )
@@ -299,14 +438,16 @@ private fun EmptyChatState(
 @Composable
 private fun SuggestionCard(
     suggestion: PromptSuggestion,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(RoundedCornerShape(14.dp))
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
     ) {

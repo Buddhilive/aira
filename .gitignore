@@ -14,6 +14,7 @@ local.properties
 # Kotlin / JVM
 *.class
 hs_err_pid*
+.kotlin
 
 # OS
 .DS_Store

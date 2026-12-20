@@ -6,27 +6,38 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.ThemeMode
+import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.state.ChatStateHolder
 import com.buddhilive.aira.ui.components.ChatComposer
 import com.buddhilive.aira.ui.components.ChatMessageArea
 import com.buddhilive.aira.ui.components.ChatTopBar
+import com.buddhilive.aira.ui.components.ModelRequiredBanner
 import com.buddhilive.aira.ui.components.SettingsDialog
 import com.buddhilive.aira.ui.components.Sidebar
 import com.buddhilive.aira.ui.theme.AiraTheme
 
 @Composable
-fun App() {
+fun App(
+    stateHolder: ChatStateHolder? = null,
+    showExitDownloadDialog: Boolean = false,
+    onDismissExitDialog: () -> Unit = {},
+    onConfirmExit: () -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
-    val state = remember { ChatStateHolder(scope) }
+    val state = stateHolder ?: remember { ChatStateHolder(scope) }
     val platform = remember { getPlatform() }
     val systemDark = isSystemInDarkTheme()
 
@@ -65,13 +76,30 @@ fun App() {
                     val active = state.activeConversation
                     ChatTopBar(
                         title = active?.title ?: "New Chat",
-                        isModelReady = state.modelDownloadStatus == ModelDownloadStatus.READY,
+                        downloadStatus = state.modelDownloadStatus,
+                        downloadProgress = state.modelDownloadProgress,
+                        showDownloadPill = !state.showSettingsDialog,
+                        onOpenSettings = state::openSettings,
                     )
+
+                    if (!state.isModelReady) {
+                        ModelRequiredBanner(
+                            downloadStatus = state.modelDownloadStatus,
+                            downloadProgress = state.modelDownloadProgress,
+                            partialBytesLabel = if (state.partialModelSizeBytes > 0L) {
+                                formatBytes(state.partialModelSizeBytes)
+                            } else {
+                                null
+                            },
+                            onOpenSettings = state::openSettings,
+                        )
+                    }
 
                     ChatMessageArea(
                         conversationId = active?.id,
                         messages = active?.messages.orEmpty(),
                         streamingMessageId = state.streamingMessageId,
+                        isModelReady = state.isModelReady,
                         onSelectPrompt = state::sendPromptText,
                         onRegenerate = state::regenerateLastResponse,
                         modifier = Modifier.weight(1f),
@@ -81,6 +109,7 @@ fun App() {
                         inputText = state.inputText,
                         attachments = state.pendingAttachments,
                         isStreaming = state.isStreaming,
+                        enabled = state.isModelReady,
                         onInputChange = state::updateInput,
                         onPickAttachments = state::attachFilesFromPicker,
                         onRemoveAttachment = state::removePendingAttachment,
@@ -95,15 +124,56 @@ fun App() {
                     settings = state.settings,
                     downloadStatus = state.modelDownloadStatus,
                     downloadProgress = state.modelDownloadProgress,
+                    bytesDownloaded = state.bytesDownloaded,
+                    totalDownloadBytes = state.totalDownloadBytes,
+                    downloadSpeedBps = state.downloadSpeedBps,
+                    downloadEtaSeconds = state.downloadEtaSeconds,
+                    downloadError = state.modelDownloadError,
+                    tokenValidationStatus = state.tokenValidationStatus,
+                    tokenValidationMessage = state.tokenValidationMessage,
+                    installedModelFilename = state.installedModelFilename,
+                    installedModelSizeBytes = state.installedModelSizeBytes,
+                    partialModelSizeBytes = state.partialModelSizeBytes,
+                    modelsDirPath = state.modelsDirPath,
                     platform = platform,
                     chatCount = state.conversations.size,
                     onDismiss = state::closeSettings,
                     onThemeModeChange = state::updateThemeMode,
                     onHfTokenChange = state::updateHfToken,
-                    onStartModelDownload = state::startMockModelDownload,
-                    onCancelModelDownload = state::cancelMockModelDownload,
-                    onRemoveModel = state::removeMockModel,
+                    onVerifyHfToken = state::verifyHfToken,
+                    onStartModelDownload = state::startModelDownload,
+                    onCancelModelDownload = state::cancelModelDownload,
+                    onRemoveModel = state::removeModel,
                     onClearAllChats = state::clearAllChats,
+                )
+            }
+
+            if (showExitDownloadDialog) {
+                AlertDialog(
+                    onDismissRequest = onDismissExitDialog,
+                    title = { Text("Model download in progress") },
+                    text = {
+                        val percent = (state.modelDownloadProgress * 100).toInt().coerceIn(0, 100)
+                        Text(
+                            "The MedGemma download is currently at $percent%. " +
+                                "If you exit now, the download will pause and you can resume it the next time you open AIRA.",
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = onDismissExitDialog) {
+                            Text("Keep Downloading")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = onConfirmExit,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                        ) {
+                            Text("Exit Anyway")
+                        }
+                    },
                 )
             }
         }
