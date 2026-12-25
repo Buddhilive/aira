@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icons/128x128@2x.png" alt="AIRA Logo" width="128" />
+</p>
+
 # AIRA (Artificial Intelligence Research Agent)
 
 AIRA is a modern, open-source AI-powered research engine specifically designed for **Medical Research**. It leverages specialized medical LLMs and high-performance vector databases to provide secure, private, and evidence-based assistance to healthcare professionals and researchers.
@@ -31,14 +35,19 @@ I built this project to honor my mom. By naming it AIRA, I want to make sure her
 
 ```text
 aira/
+├── assets/
+│   └── icons/                  # App logos & platform packaging icons (.ico, .icns, .png)
 ├── composeApp/
 │   ├── build.gradle.kts        # KMP target, dependencies & native desktop packaging
 │   └── src/
-│       ├── commonMain/kotlin/com/buddhilive/aira/
-│       │   ├── App.kt          # Shared Material 3 starter UI
-│       │   ├── Platform.kt     # expect fun getPlatform()
-│       │   └── ui/theme/
-│       │       └── Theme.kt    # Light & Dark Material 3 color schemes
+│       ├── commonMain/
+│       │   ├── composeResources/
+│       │   │   └── drawable/   # Runtime logo & window icon resources
+│       │   └── kotlin/com/buddhilive/aira/
+│       │       ├── App.kt      # Shared Material 3 starter UI
+│       │       ├── Platform.kt # expect fun getPlatform()
+│       │       └── ui/theme/
+│       │           └── Theme.kt # Light & Dark Material 3 color schemes
 │       ├── desktopMain/kotlin/com/buddhilive/aira/
 │       │   ├── main.kt         # Desktop window entry point
 │       │   └── Platform.jvm.kt # actual fun getPlatform() for JVM desktop

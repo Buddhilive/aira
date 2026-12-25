@@ -1,8 +1,11 @@
 package com.buddhilive.aira.ui.components
 
+import aira.composeapp.generated.resources.Res
+import aira.composeapp.generated.resources.aira_logo
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +33,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.MedicalServices
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +65,7 @@ import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.PromptSuggestion
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.painterResource
 
 @Composable
 fun ChatTopBar(
@@ -447,20 +450,11 @@ private fun EmptyChatState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.MedicalServices,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(30.dp),
-            )
-        }
+        Image(
+            painter = painterResource(Res.drawable.aira_logo),
+            contentDescription = "AIRA logo",
+            modifier = Modifier.size(56.dp),
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
 

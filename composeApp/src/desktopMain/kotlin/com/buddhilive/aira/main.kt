@@ -9,7 +9,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import aira.composeapp.generated.resources.Res
+import aira.composeapp.generated.resources.app_icon
 import com.buddhilive.aira.state.ChatStateHolder
+import org.jetbrains.compose.resources.painterResource
 import java.awt.Dimension
 
 fun main() = application {
@@ -32,6 +35,7 @@ fun main() = application {
             }
         },
         title = "AIRA",
+        icon = painterResource(Res.drawable.app_icon),
         state = windowState,
     ) {
         window.minimumSize = Dimension(640, 480)

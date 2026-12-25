@@ -56,6 +56,16 @@ compose.desktop {
             )
             packageName = "AIRA"
             packageVersion = "1.0.0"
+
+            macOS {
+                iconFile.set(project.file("../assets/icons/icon.icns"))
+            }
+            windows {
+                iconFile.set(project.file("../assets/icons/icon.ico"))
+            }
+            linux {
+                iconFile.set(project.file("../assets/icons/icon.png"))
+            }
         }
     }
 }
