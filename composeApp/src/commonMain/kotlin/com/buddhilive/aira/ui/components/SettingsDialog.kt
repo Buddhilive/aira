@@ -84,6 +84,7 @@ import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.NCBI_ACCOUNT_SETTINGS_URL
 import com.buddhilive.aira.model.PubMedKeyValidationStatus
+import com.buddhilive.aira.model.SystemFeasibility
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.model.formatEta
@@ -110,6 +111,8 @@ fun SettingsDialog(
     activeEngineBackend: InferenceBackend?,
     usedCpuFallback: Boolean,
     engineErrorMessage: String?,
+    systemFeasibility: SystemFeasibility? = null,
+    isAnalyzingSystem: Boolean = false,
     platform: Platform,
     chatCount: Int,
     onDismiss: () -> Unit,
@@ -118,6 +121,7 @@ fun SettingsDialog(
     onMtpEnabledChange: (Boolean) -> Unit,
     onBackendChange: (InferenceBackend) -> Unit,
     onContextLengthChange: (Int) -> Unit,
+    onReanalyzeSystem: () -> Unit = {},
     onSystemPromptChange: (String) -> Unit,
     onReloadEngine: () -> Unit,
     onHfTokenChange: (String) -> Unit,
@@ -301,8 +305,10 @@ fun SettingsDialog(
                             )
                             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                                 InferenceBackend.entries.forEachIndexed { index, backend ->
+                                    val enabled = systemFeasibility?.isBackendFeasible(backend) ?: (backend != InferenceBackend.GPU || !isAnalyzingSystem)
                                     SegmentedButton(
                                         selected = settings.backend == backend,
+                                        enabled = enabled,
                                         onClick = { onBackendChange(backend) },
                                         shape = SegmentedButtonDefaults.itemShape(
                                             index = index,
@@ -314,9 +320,17 @@ fun SettingsDialog(
                                 }
                             }
                             Text(
-                                text = "Auto tries GPU first and falls back to CPU if unavailable. Changing reloads the engine.",
+                                text = when {
+                                    isAnalyzingSystem && systemFeasibility == null -> "Analyzing system hardware (GPU, VRAM, RAM)…"
+                                    systemFeasibility != null -> systemFeasibility.backendMessage()
+                                    else -> "Auto tries GPU first and falls back to CPU if unavailable. Changing reloads the engine."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (systemFeasibility != null && !systemFeasibility.gpuBackendFeasible) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
 
@@ -331,8 +345,11 @@ fun SettingsDialog(
                             val selectedCtx = ContextLengthOption.fromTokens(settings.contextLengthTokens)
                             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                                 ContextLengthOption.entries.forEachIndexed { index, option ->
+                                    val enabled = systemFeasibility?.isContextOptionFeasible(option, settings.backend)
+                                        ?: (option == ContextLengthOption.CTX_4K || !isAnalyzingSystem)
                                     SegmentedButton(
                                         selected = selectedCtx == option,
+                                        enabled = enabled,
                                         onClick = { onContextLengthChange(option.tokens) },
                                         shape = SegmentedButtonDefaults.itemShape(
                                             index = index,
@@ -344,10 +361,22 @@ fun SettingsDialog(
                                 }
                             }
                             Text(
-                                text = "8K is recommended for local RAM usage. Changing reloads the engine.",
+                                text = when {
+                                    isAnalyzingSystem && systemFeasibility == null -> "Analyzing memory capacity to determine feasible context lengths…"
+                                    systemFeasibility != null -> systemFeasibility.contextMessage(settings.backend)
+                                    else -> "8K is recommended for local RAM usage. Changing reloads the engine."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            val lowRamWarning = systemFeasibility?.lowFreeRamWarning(settings.backend)
+                            if (lowRamWarning != null) {
+                                Text(
+                                    text = lowRamWarning,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
 
                         // System Prompt
@@ -689,6 +718,76 @@ fun SettingsDialog(
                                 InfoRow("OS Version", platform.osVersion)
                                 InfoRow("Architecture", platform.architecture)
                                 InfoRow("JVM Runtime", platform.runtimeVersion)
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                                val hw = systemFeasibility?.hardware
+                                val ramLabel = when {
+                                    isAnalyzingSystem && hw == null -> "Analyzing…"
+                                    hw?.totalRamBytes != null -> {
+                                        val total = formatBytes(hw.totalRamBytes)
+                                        val free = hw.availableRamBytes?.let { " (${formatBytes(it)} free)" }.orEmpty()
+                                        "$total$free"
+                                    }
+                                    else -> "Unknown"
+                                }
+                                InfoRow("System RAM", ramLabel)
+
+                                val gpu = hw?.gpu
+                                InfoRow(
+                                    "GPU",
+                                    when {
+                                        isAnalyzingSystem && hw == null -> "Analyzing…"
+                                        gpu != null -> gpu.name
+                                        else -> "Not detected"
+                                    },
+                                )
+
+                                if (gpu != null) {
+                                    val memLabel = when {
+                                        gpu.isUnifiedMemory -> hw.totalRamBytes?.let { "${formatBytes(it)} (Unified)" } ?: "Unified (Unknown)"
+                                        gpu.vramBytes != null -> formatBytes(gpu.vramBytes)
+                                        else -> "Unknown"
+                                    }
+                                    InfoRow(
+                                        if (gpu.isUnifiedMemory) "Unified Memory" else "GPU VRAM",
+                                        memLabel,
+                                    )
+                                }
+
+                                if (hw?.windowsDxcAvailable != null) {
+                                    InfoRow(
+                                        "Windows DXC",
+                                        if (hw.windowsDxcAvailable) "Available" else "Missing (dxcompiler.dll)",
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = onReanalyzeSystem,
+                                        enabled = !isAnalyzingSystem,
+                                    ) {
+                                        if (isAnalyzingSystem) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Analyzing…", style = MaterialTheme.typography.labelSmall)
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Re-analyze", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

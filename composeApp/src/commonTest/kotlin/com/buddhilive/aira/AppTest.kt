@@ -8,11 +8,15 @@ import com.buddhilive.aira.model.ContextCompactionState
 import com.buddhilive.aira.model.ContextLengthOption
 import com.buddhilive.aira.model.ContextUsageSnapshot
 import com.buddhilive.aira.model.DownloadProgressSnapshot
+import com.buddhilive.aira.model.GpuInfo
+import com.buddhilive.aira.model.InferenceBackend
 import com.buddhilive.aira.model.MessageRole
+import com.buddhilive.aira.model.SystemHardwareInfo
 import com.buddhilive.aira.model.buildCompactionChunks
 import com.buddhilive.aira.model.buildCompactionPrompt
 import com.buddhilive.aira.model.estimateConversationContextTokens
 import com.buddhilive.aira.model.estimateTextTokens
+import com.buddhilive.aira.model.evaluateSystemFeasibility
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.model.formatDuration
 import com.buddhilive.aira.model.formatEta
@@ -23,7 +27,10 @@ import com.buddhilive.aira.ui.components.MarkdownBlock
 import com.buddhilive.aira.ui.components.parseMarkdownBlocks
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AppTest {
@@ -114,6 +121,7 @@ class AppTest {
         assertEquals("0:12", formatDuration(12.2))
         assertEquals("1:05", formatDuration(65.0))
 
+        assertEquals(ContextLengthOption.CTX_4K, ContextLengthOption.fromTokens(4096))
         assertEquals(ContextLengthOption.CTX_8K, ContextLengthOption.fromTokens(8192))
         assertEquals(ContextLengthOption.CTX_16K, ContextLengthOption.fromTokens(16384))
         assertEquals(ContextLengthOption.CTX_32K, ContextLengthOption.fromTokens(32768))
@@ -184,5 +192,76 @@ class AppTest {
         val prompt = buildCompactionPrompt(previousSummary = "Prior facts.", chunk = listOf(m1))
         assertTrue(prompt.contains("EXISTING SUMMARY:"))
         assertTrue(prompt.contains("[Image: xray.png]"))
+    }
+
+    @Test
+    fun systemFeasibilityEvaluatesDedicatedGpuAndCpuTiers() {
+        val gb = 1024L * 1024L * 1024L
+
+        // Dedicated 8 GB VRAM GPU with 32 GB RAM and Windows DXC present
+        val midGpu = evaluateSystemFeasibility(
+            SystemHardwareInfo(
+                osName = "Windows 11",
+                architecture = "amd64",
+                totalRamBytes = 32L * gb,
+                availableRamBytes = 16L * gb,
+                gpu = GpuInfo(name = "RTX 4060", vramBytes = 8L * gb, isDiscrete = true),
+                windowsDxcAvailable = true,
+            ),
+        )
+        assertTrue(midGpu.gpuBackendFeasible)
+        assertEquals(ContextLengthOption.CTX_8K, midGpu.maxContextOption(InferenceBackend.GPU))
+        assertEquals(ContextLengthOption.CTX_8K, midGpu.maxContextOption(InferenceBackend.AUTO))
+        assertEquals(ContextLengthOption.CTX_32K, midGpu.maxContextOption(InferenceBackend.CPU))
+        assertEquals(8192, midGpu.clampContextTokens(32768, InferenceBackend.GPU))
+        assertEquals(32768, midGpu.clampContextTokens(32768, InferenceBackend.CPU))
+        assertNull(midGpu.lowFreeRamWarning(InferenceBackend.CPU))
+
+        // Windows DXC missing disables GPU backend even with 16 GB VRAM
+        val noDxc = evaluateSystemFeasibility(
+            SystemHardwareInfo(
+                osName = "Windows 11",
+                architecture = "amd64",
+                totalRamBytes = 16L * gb,
+                availableRamBytes = 2L * gb,
+                gpu = GpuInfo(name = "RTX 4080", vramBytes = 16L * gb, isDiscrete = true),
+                windowsDxcAvailable = false,
+            ),
+        )
+        assertFalse(noDxc.gpuBackendFeasible)
+        assertFalse(noDxc.isBackendFeasible(InferenceBackend.GPU))
+        assertTrue(noDxc.isBackendFeasible(InferenceBackend.AUTO))
+        assertTrue(noDxc.isBackendFeasible(InferenceBackend.CPU))
+        assertEquals(InferenceBackend.AUTO, noDxc.clampBackend(InferenceBackend.GPU))
+        assertEquals(ContextLengthOption.CTX_16K, noDxc.maxContextOption(InferenceBackend.AUTO))
+        assertNotNull(noDxc.lowFreeRamWarning(InferenceBackend.CPU))
+
+        // Unknown hardware falls back conservatively
+        val unknown = evaluateSystemFeasibility(
+            SystemHardwareInfo(
+                osName = "Linux",
+                architecture = "amd64",
+                totalRamBytes = null,
+                availableRamBytes = null,
+                gpu = null,
+            ),
+        )
+        assertFalse(unknown.gpuBackendFeasible)
+        assertEquals(ContextLengthOption.CTX_4K, unknown.maxContextOption(InferenceBackend.CPU))
+        assertEquals(4096, unknown.clampContextTokens(16384, InferenceBackend.CPU))
+
+        // Apple Silicon unified memory 24 GB -> GPU feasible, up to 16K
+        val apple = evaluateSystemFeasibility(
+            SystemHardwareInfo(
+                osName = "Mac OS X",
+                architecture = "aarch64",
+                totalRamBytes = 24L * gb,
+                availableRamBytes = 14L * gb,
+                gpu = GpuInfo(name = "Apple M3 Pro", vramBytes = 24L * gb, isUnifiedMemory = true),
+                isAppleSilicon = true,
+            ),
+        )
+        assertTrue(apple.gpuBackendFeasible)
+        assertEquals(ContextLengthOption.CTX_16K, apple.maxContextOption(InferenceBackend.GPU))
     }
 }

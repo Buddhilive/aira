@@ -15,6 +15,7 @@ import com.buddhilive.aira.model.PubMedKeyValidationResult
 import com.buddhilive.aira.model.PubMedSearchResult
 import com.buddhilive.aira.model.StreamChunk
 import com.buddhilive.aira.model.SummarizationResult
+import com.buddhilive.aira.model.SystemHardwareInfo
 import com.buddhilive.aira.model.TokenValidationResult
 import kotlinx.coroutines.flow.Flow
 
@@ -103,3 +104,7 @@ expect fun cancelActivePubMedQuery()
 expect fun cancelActiveInference()
 
 expect fun closeInferenceEngine()
+
+expect suspend fun analyzeSystemHardware(): SystemHardwareInfo
+
+expect fun refreshAvailableRamBytes(): Long?

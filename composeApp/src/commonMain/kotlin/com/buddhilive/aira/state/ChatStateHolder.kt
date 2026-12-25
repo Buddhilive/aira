@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.buddhilive.aira.analyzeSystemHardware
 import com.buddhilive.aira.cancelActiveCompaction
 import com.buddhilive.aira.cancelActiveInference
 import com.buddhilive.aira.cancelActivePubMedQuery
@@ -30,6 +31,7 @@ import com.buddhilive.aira.model.ChatErrorKind
 import com.buddhilive.aira.model.ChatMessage
 import com.buddhilive.aira.model.CompactionError
 import com.buddhilive.aira.model.ContextCompactionState
+import com.buddhilive.aira.model.ContextLengthOption
 import com.buddhilive.aira.model.ContextUsageSnapshot
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.EngineStatus
@@ -51,14 +53,17 @@ import com.buddhilive.aira.model.PubMedGrounding
 import com.buddhilive.aira.model.PubMedKeyValidationResult
 import com.buddhilive.aira.model.PubMedKeyValidationStatus
 import com.buddhilive.aira.model.PubMedSearchResult
+import com.buddhilive.aira.model.SystemFeasibility
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.TokenValidationResult
 import com.buddhilive.aira.model.buildCompactionChunks
 import com.buddhilive.aira.model.buildCompactionPrompt
 import com.buddhilive.aira.model.estimateConversationContextTokens
 import com.buddhilive.aira.model.estimateTextTokens
+import com.buddhilive.aira.model.evaluateSystemFeasibility
 import com.buddhilive.aira.model.messagesAfterCutoff
 import com.buddhilive.aira.pickAttachments
+import com.buddhilive.aira.refreshAvailableRamBytes
 import com.buddhilive.aira.searchPubMed
 import com.buddhilive.aira.streamInference
 import com.buddhilive.aira.summarizeForCompaction
@@ -132,6 +137,12 @@ class ChatStateHolder(
     var engineErrorMessage by mutableStateOf<String?>(null)
         private set
 
+    var systemFeasibility by mutableStateOf<SystemFeasibility?>(null)
+        private set
+
+    var isAnalyzingSystem by mutableStateOf(false)
+        private set
+
     var modelDownloadStatus by mutableStateOf(ModelDownloadStatus.IDLE)
         private set
 
@@ -183,6 +194,7 @@ class ChatStateHolder(
     private var validationJob: Job? = null
     private var pubmedValidationJob: Job? = null
     private var downloadJob: Job? = null
+    private var systemAnalysisJob: Job? = null
     private var nextIdCounter = 1L
     private var compactionDismissedConvId: String? = null
 
@@ -263,6 +275,63 @@ class ChatStateHolder(
             activeConversationId = loaded.conversations.maxByOrNull { it.updatedAtMs }?.id
         }
         refreshLocalModelState()
+        reanalyzeSystemHardware()
+    }
+
+    fun reanalyzeSystemHardware() {
+        systemAnalysisJob?.cancel()
+        isAnalyzingSystem = true
+        systemAnalysisJob = scope.launch {
+            try {
+                val hardware = analyzeSystemHardware()
+                val feasibility = evaluateSystemFeasibility(hardware)
+                systemFeasibility = feasibility
+                val clamped = applyFeasibilityClamping(feasibility)
+                if (clamped && isModelReady) {
+                    reloadEngine()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                isAnalyzingSystem = false
+            }
+        }
+    }
+
+    private fun refreshFreeRamInSettings() {
+        val current = systemFeasibility
+        if (current == null) {
+            if (!isAnalyzingSystem) {
+                reanalyzeSystemHardware()
+            }
+            return
+        }
+        val latestFree = refreshAvailableRamBytes() ?: return
+        if (latestFree != current.hardware.availableRamBytes) {
+            systemFeasibility = current.copy(
+                hardware = current.hardware.copy(availableRamBytes = latestFree),
+            )
+        }
+    }
+
+    private fun applyFeasibilityClamping(feasibility: SystemFeasibility): Boolean {
+        val nextBackend = feasibility.clampBackend(settings.backend)
+        val nextContextTokens = feasibility.clampContextTokens(settings.contextLengthTokens, nextBackend)
+        val changed = nextBackend != settings.backend || nextContextTokens != settings.contextLengthTokens
+        if (changed) {
+            val ctxChanged = nextContextTokens != settings.contextLengthTokens
+            settings = settings.copy(
+                backend = nextBackend,
+                contextLengthTokens = nextContextTokens,
+            )
+            if (ctxChanged) {
+                conversations = conversations.map { it.copy(contextTokens = null) }
+                compactionDismissedConvId = null
+                compactionError = null
+            }
+            persistSettings()
+        }
+        return changed
     }
 
     fun refreshLocalModelState() {
@@ -386,6 +455,7 @@ class ChatStateHolder(
         cancelCompaction()
         streamingJob?.cancel()
         engineInitJob?.cancel()
+        systemAnalysisJob?.cancel()
         cancelActiveInference()
         closeInferenceEngine()
     }
@@ -411,6 +481,7 @@ class ChatStateHolder(
 
     fun openSettings() {
         showSettingsDialog = true
+        refreshFreeRamInSettings()
     }
 
     fun closeSettings() {
@@ -1227,13 +1298,31 @@ class ChatStateHolder(
     }
 
     fun updateBackend(backend: InferenceBackend) {
-        if (settings.backend == backend) return
-        settings = settings.copy(backend = backend)
+        val feasibility = systemFeasibility
+        if (feasibility != null && !feasibility.isBackendFeasible(backend)) return
+        val nextContextTokens = feasibility?.clampContextTokens(settings.contextLengthTokens, backend)
+            ?: settings.contextLengthTokens
+        if (settings.backend == backend && settings.contextLengthTokens == nextContextTokens) return
+        val ctxChanged = nextContextTokens != settings.contextLengthTokens
+        settings = settings.copy(
+            backend = backend,
+            contextLengthTokens = nextContextTokens,
+        )
+        if (ctxChanged) {
+            conversations = conversations.map { it.copy(contextTokens = null) }
+            compactionDismissedConvId = null
+            compactionError = null
+        }
         persistSettings()
         reloadEngine()
     }
 
     fun updateContextLength(tokens: Int) {
+        val feasibility = systemFeasibility
+        if (feasibility != null) {
+            val option = ContextLengthOption.fromTokens(tokens)
+            if (!feasibility.isContextOptionFeasible(option, settings.backend)) return
+        }
         if (settings.contextLengthTokens == tokens) return
         settings = settings.copy(contextLengthTokens = tokens)
         // Clear stale native token counts so context percentage recalculates immediately

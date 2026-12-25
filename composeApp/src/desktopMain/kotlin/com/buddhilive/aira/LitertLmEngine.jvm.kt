@@ -63,57 +63,15 @@ private object LitertLmManager {
 
     fun ensureWindowsDxcLibrariesLoaded() {
         if (windowsDxcLoaded) return
-        val osName = System.getProperty("os.name").orEmpty()
-        if (!osName.contains("win", ignoreCase = true)) {
-            windowsDxcLoaded = true
-            return
-        }
-
-        val archFolder = when (System.getProperty("os.arch").orEmpty().lowercase()) {
-            "aarch64", "arm64" -> "arm64"
-            "x86", "i386", "i686" -> "x86"
-            else -> "x64"
-        }
-
-        val candidateDirs = buildList {
-            System.getProperty("aira.dxc.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            System.getenv("DXC_DIR")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            System.getProperty("compose.application.resources.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            System.getProperty("user.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            System.getProperty("java.home")?.takeIf { it.isNotBlank() }?.let { add(File(it, "bin")) }
-
-            // Windows 10/11 SDK (latest installed version first)
-            val programFilesX86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
-            val kitsBin = File(programFilesX86, "Windows Kits\\10\\bin")
-            if (kitsBin.isDirectory) {
-                kitsBin.listFiles()
-                    ?.filter { it.isDirectory && it.name.startsWith("10.") }
-                    ?.sortedByDescending { it.name }
-                    ?.forEach { versionDir ->
-                        add(File(versionDir, archFolder))
-                    }
-            }
-
-            System.getenv("PATH")
-                ?.split(File.pathSeparatorChar)
-                ?.filter { it.isNotBlank() }
-                ?.forEach { add(File(it)) }
-        }
-
-        for (dir in candidateDirs) {
-            val dxcompiler = File(dir, "dxcompiler.dll")
-            if (!dxcompiler.isFile) continue
+        val dir = findWindowsDxcDir()
+        if (dir != null) {
             val dxil = File(dir, "dxil.dll")
-            val loaded = runCatching {
+            val dxcompiler = File(dir, "dxcompiler.dll")
+            runCatching {
                 if (dxil.isFile) {
                     System.load(dxil.absolutePath)
                 }
                 System.load(dxcompiler.absolutePath)
-                true
-            }.getOrDefault(false)
-            if (loaded) {
-                windowsDxcLoaded = true
-                return
             }
         }
         windowsDxcLoaded = true

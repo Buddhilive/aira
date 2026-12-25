@@ -17,6 +17,7 @@ enum class InferenceBackend(val label: String) {
 }
 
 enum class ContextLengthOption(val tokens: Int, val label: String) {
+    CTX_4K(4096, "4K"),
     CTX_8K(8192, "8K"),
     CTX_16K(16384, "16K"),
     CTX_32K(32768, "32K"),
