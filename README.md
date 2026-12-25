@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="assets/icons/128x128@2x.png" alt="AIRA Logo" width="128" />
+</p>
+
 # AIRA (Artificial Intelligence Research Agent)
 
-AIRA is a modern, open-source AI-powered research engine specifically designed for **Medical Research**. It leverages specialized medical LLMs and high-performance vector databases to provide secure, private, and evidence-based assistance to healthcare professionals and researchers.
+AIRA is a modern, open-source, privacy-first **desktop AI research assistant** built for **Medical Research**. It runs **MedGemma 2** locally on your machine using **Google LiteRT-LM**, with optional live **PubMed** literature grounding and multimodal image/audio support.
 
 ## The Story of AIRA
 
@@ -10,118 +14,162 @@ But the name has a much deeper meaning. It is pronounced exactly like "Ira," whi
 
 I built this project to honor my mom. By naming it AIRA, I want to make sure her name is remembered.
 
+<p align="center">
+  <img src="assets/screenshot.png" alt="AIRA Desktop Application Screenshot" width="900" />
+</p>
+
 ## 🚀 Key Features
 
-- **Evidence-Based Chat:** Conversational interface powered by **MedGemma**, featuring real-time RAG (Retrieval-Augmented Generation) against a PubMed-derived knowledge base.
-- **Asymmetric Medical RAG:** Optimized retrieval using `Qwen3-Embedding-Medical-0.6B`, utilizing instruction-based query embedding for superior clinical relevance.
-- **Advanced AI UI:** Built with `ai-elements`, providing sophisticated components for **Reasoning** (Chain-of-Thought), **Sources** (Citations), and **Speech Input**.
-- **Evidence Management:** Direct control over the medical knowledge base. Upload, import, and manage specialized ChromaDB archives (`.tar.gz`) directly from the dashboard.
-- **Offline Pipeline:** Includes a complete data pipeline (Jupyter/Python) to fetch, process, and embed PubMed abstracts for specialized research fields.
-- **Real-time Monitoring:** SSE-based (Server-Sent Events) progress tracking for large-scale database imports and AI generations.
+- **On-Device MedGemma 2 Inference:** Runs `litert-community/medgemma-2-e4b-it-litert-lm` (~4.7 GB) locally via **Google LiteRT-LM** (`litertlm-jvm`) for private, offline-capable medical research assistance.
+- **Multimodal Attachments:** Attach medical images (`png`, `jpg`, `jpeg`, `webp`; up to 4 per message, 20 MB each) and short audio clips (`wav`, `mp3`; up to 1 per message, 30 s / 25 MB) directly in the chat composer.
+- **Thinking & Reasoning Mode:** Toggle chain-of-thought reasoning per turn with collapsible thought traces, streaming output, stop, and regenerate controls.
+- **Live PubMed Grounding:** Per-conversation **PubMed** toggle queries **NCBI E-utilities** (`esearch.fcgi` / `efetch.fcgi`), fetches up to 5 relevant abstracts, and grounds responses with inline citations. Supports an optional NCBI API key (10 req/s vs 3 req/s).
+- **Context Window & Auto-Compaction:** Live token usage ring in the composer, selectable context limits (`4K`, `8K`, `16K`, `32K`), manual **Compact now**, and automatic rolling summarization at 75% capacity.
+- **Hugging Face Model Manager:** Built-in token verification, resumable downloads (`.part` files) with speed/ETA tracking, local model verification, and one-click removal.
+- **Hardware Feasibility Analyzer:** Detects OS, CPU architecture, RAM, GPU/VRAM, Apple Silicon unified memory, and Windows DXC (`dxcompiler.dll`) availability to recommend safe backends (`Auto`, `GPU`, `CPU`) and context lengths, plus an optional MTP speculative decoding toggle.
+- **Local SQLite Persistence:** Stores conversations, messages, attachments, PubMed grounding, compaction state, and settings in `~/.aira/aira.db` (WAL mode with foreign keys and legacy `state.json` migration).
+- **Rich Markdown & Material 3 UI:** Renders headings, tables, fenced code blocks, blockquotes, and lists with Light, Dark, and System themes and a collapsible conversation sidebar (create, rename, delete).
 
 ## 🛠️ Tech Stack
 
-### Frontend
-- **Framework:** [Next.js 16](https://nextjs.org/) (App Router, React 19)
-- **AI Integration:** [Vercel AI SDK](https://sdk.vercel.ai/docs) (`ai` and `@ai-sdk/react`)
-- **Styling:** [Tailwind CSS 4](https://tailwindcss.com/)
-- **UI Components:** [Radix UI](https://www.radix-ui.com/), [Lucide React](https://lucide.dev/), and custom [ai-elements](https://github.com/your-repo/ai-elements).
-- **Animations:** [Motion](https://motion.dev/)
-
-### Backend
-- **Framework:** [FastAPI](https://fastapi.tiangolo.com/) (Python 3.12+)
-- **Vector Database:** [ChromaDB](https://www.trychroma.com/)
-- **ORM:** [SQLAlchemy](https://www.sqlalchemy.org/) with [aiosqlite](https://github.com/omnilib/aiosqlite)
-- **Task Management:** Custom async task manager with SSE streaming for background operations.
-
-### AI Engine (Local)
-- **Inference Server:** [LM Studio](https://lmstudio.ai/) (Expected at `http://localhost:1234/v1`)
-- **Reasoning Model:** `medgemma-1.5-4b-it` (MedGemma-2 based)
-- **Embedding Model:** `Qwen3-Embedding-Medical-0.6B-GGUF` (using `Instruct:` prefix for queries)
+- **Language:** [Kotlin](https://kotlinlang.org/) `2.4.20` (Kotlin Multiplatform)
+- **UI Framework:** [Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/) `1.13.0` with Material 3 & `material-icons-extended` `1.7.3`
+- **Local LLM Engine:** [Google LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) (`com.google.ai.edge.litertlm:litertlm-jvm` `0.21.0`)
+- **Database:** [SQLite JDBC](https://github.com/xerial/sqlite-jdbc) `3.55.0.0` (`org.xerial:sqlite-jdbc`)
+- **Concurrency & Serialization:** `kotlinx-coroutines-swing` `1.10.2`, `kotlinx-serialization-json` `1.8.1`
+- **Build System & Runtime:** [Gradle](https://gradle.org/) `8.14.9` (Gradle Wrapper & Version Catalog), **JDK 25** toolchain
+- **Target Platforms:** Desktop — Windows, macOS, Linux (`jvm("desktop")`) with shared code in `commonMain`
 
 ## 📂 Project Structure
 
 ```text
 aira/
-├── app/                  # Next.js App Router (Frontend)
-│   ├── (private)/        # Protected routes (Chat, Evidence, Dashboard)
-│   └── api/              # Next.js API Routes (Proxies & AI logic)
-├── backend/              # FastAPI Application (Logic & Database)
-│   ├── api/              # REST Endpoints (Chroma management)
-│   ├── db/               # Database models (SQLite for task/web data)
-│   ├── services/         # Core logic (ChromaManager, TaskManager)
-│   └── main.py           # FastAPI entrypoint
-├── components/           # React Components
-│   ├── ai-elements/      # Specialized AI UI components (Reasoning, Sources)
-│   └── ui/               # Base UI components (shadcn/ui)
-├── lib/                  # Shared utilities and TypeScript types
-├── notebooks/            # Offline RAG Pipeline (PubMed fetching & embedding)
-└── public/               # Static assets
+├── assets/
+│   ├── icons/                              # App logos & platform packaging icons (.ico, .icns, .png)
+│   └── screenshot.png                      # README application screenshot
+├── composeApp/
+│   ├── build.gradle.kts                    # KMP target, JDK 25 toolchain, dependencies & packaging
+│   └── src/
+│       ├── commonMain/
+│       │   ├── composeResources/drawable/  # Runtime logo & window icon resources
+│       │   └── kotlin/com/buddhilive/aira/
+│       │       ├── App.kt                  # Root Material 3 app layout & dialogs
+│       │       ├── Platform.kt             # Platform expect declarations
+│       │       ├── data/
+│       │       │   ├── AiraStore.kt        # Persistence abstraction
+│       │       │   └── MockResponses.kt    # New-chat prompt suggestions & mock data
+│       │       ├── model/
+│       │       │   ├── ChatModels.kt       # Core data models & constants
+│       │       │   ├── ContextEstimator.kt # Token estimation & compaction chunking
+│       │       │   ├── DownloadFormatting.kt
+│       │       │   └── SystemFeasibility.kt # Hardware tier & context clamping rules
+│       │       ├── state/
+│       │       │   └── ChatStateHolder.kt  # Centralized app & inference state
+│       │       └── ui/
+│       │           ├── components/
+│       │           │   ├── AttachmentThumbnail.kt
+│       │           │   ├── ChatArea.kt     # Top bar, messages & empty-state suggestions
+│       │           │   ├── ChatComposer.kt # Input, attachments, Thinking/PubMed & context ring
+│       │           │   ├── MarkdownRenderer.kt
+│       │           │   ├── MessageItems.kt
+│       │           │   ├── SettingsDialog.kt
+│       │           │   └── Sidebar.kt
+│       │           └── theme/Theme.kt      # Light & Dark Material 3 color schemes
+│       ├── desktopMain/kotlin/com/buddhilive/aira/
+│       │   ├── main.kt                     # Desktop window entry point
+│       │   ├── Platform.jvm.kt             # JVM platform info
+│       │   ├── LitertLmEngine.jvm.kt       # LiteRT-LM engine, streaming, compaction & PubMed query gen
+│       │   ├── ModelDownloader.jvm.kt      # Hugging Face token check & resumable downloader
+│       │   ├── SystemInfoAnalyzer.jvm.kt   # OS / RAM / GPU / DXC hardware probe
+│       │   ├── data/AiraDatabase.kt        # SQLite WAL database
+│       │   ├── inference/ToolRegistry.kt   # Extension point for future LiteRT-LM tools
+│       │   ├── pubmed/PubMedClient.jvm.kt  # NCBI E-utilities client & XML parser
+│       │   └── ui/components/AttachmentThumbnail.jvm.kt
+│       └── commonTest/kotlin/com/buddhilive/aira/
+│           └── AppTest.kt                  # Shared unit tests
+├── gradle/
+│   ├── libs.versions.toml                  # Centralized dependency & plugin versions
+│   └── wrapper/                            # Gradle Wrapper configuration & JAR
+├── build.gradle.kts                        # Root Gradle plugins
+├── settings.gradle.kts                     # Project & module configuration
+├── gradle.properties                       # Gradle & Kotlin build properties
+├── gradlew / gradlew.bat                   # Gradle Wrapper scripts
+├── LICENSE                                 # MIT License (BuddhiAI)
+└── README.md
 ```
 
 ## 🏁 Getting Started
 
 ### Prerequisites
 
-1.  **Node.js** (v20+) and **pnpm**
-2.  **Python** (v3.12+) and **uv** (recommended for backend management)
-3.  **LM Studio** running both the LLM and Embedding models at `http://localhost:1234/v1`
+- **JDK 25** (configured via `jvmToolchain(25)` in `composeApp/build.gradle.kts`)
+- **Git**
+- *(Optional)* **Hugging Face account & access token** with access granted to [`litert-community/medgemma-2-e4b-it-litert-lm`](https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm)
+- *(Optional)* **NCBI API key** ([account settings](https://account.ncbi.nlm.nih.gov/settings/)) to raise PubMed limits from 3 to 10 requests/sec
+- *(Optional, Windows GPU)* **Windows SDK DXC libraries** (`dxcompiler.dll` / `dxil.dll`) for WebGPU acceleration — automatically searched in Windows Kits, `PATH`, `DXC_DIR`, or `-Daira.dxc.dir=<path>`
+
+*(No global Gradle or Kotlin installation is required — the Gradle Wrapper downloads them automatically.)*
 
 ### Installation
 
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/your-repo/aira.git
-    cd aira
-    ```
-
-2.  **Install dependencies:**
-    ```bash
-    # Install frontend and root dependencies
-    pnpm install
-
-    # Install backend dependencies
-    cd backend
-    uv sync
-    cd ..
-    ```
+```bash
+git clone https://github.com/Buddhilive/aira.git
+cd aira
+```
 
 ### Running the Application
 
-Start both the frontend and backend concurrently:
-
-```bash
-pnpm dev
+**Windows (PowerShell / CMD):**
+```powershell
+.\gradlew.bat :composeApp:run
 ```
 
-- **Frontend:** [http://localhost:3131](http://localhost:3131)
-- **Backend API:** [http://localhost:8888](http://localhost:8888)
-- **API Docs:** [http://localhost:8888/docs](http://localhost:8888/docs)
+**macOS / Linux:**
+```bash
+./gradlew :composeApp:run
+```
 
-## 📡 API Documentation (Backend)
+On first launch, open **Settings** to configure your Hugging Face token and download the local MedGemma 2 model.
 
-The backend provides management endpoints for the vector database and background tasks.
+### Testing & Building
 
-### ChromaDB Management
-- `POST /api/chroma/upload`: Upload a `.tar.gz` archive and start background import.
-- `GET /api/chroma/stream/{task_id}`: SSE endpoint for real-time import progress.
-- `GET /api/chroma/stats`: Retrieve database statistics (document count, collections, disk size).
-- `POST /api/chroma/search`: Internal endpoint for vector search (used by RAG).
-- `DELETE /api/chroma/data`: Clear all data from the vector database.
+```powershell
+# Run shared unit tests on desktop JVM
+.\gradlew.bat :composeApp:desktopTest
 
-## 🧬 Medical Evidence Pipeline
+# Compile, test, and build the project
+.\gradlew.bat :composeApp:build
+```
 
-The evidence database is generated offline to handle large-scale embedding efficiently.
-1.  Use `notebooks/PubMed_RAG_Pipeline.ipynb` (or the `.py` script) on a GPU-enabled environment (like Google Colab).
-2.  Configure your PubMed query and desired corpus size.
-3.  The pipeline will generate a `chromadb/` directory and package it as a `.tar.gz` archive.
-4.  Download the archive and upload it via the **Evidence** page in the AIRA dashboard.
+*(Replace `.\gradlew.bat` with `./gradlew` on macOS/Linux.)*
 
-## Pre-populated ChromaDB
+## 🧑‍💻 Developer Notes
 
-Download pre-populated ChromeDB [here](https://huggingface.co/datasets/buddhilive/pubmed_medical_corpus/resolve/main/pubmed_chromadb_20260308_1803.tar.gz?download=true).
+- **Native Access Flag:** `:composeApp:run` and packaged distributions pass `--enable-native-access=ALL-UNNAMED` for LiteRT-LM native libraries.
+- **Local Data Paths:**
+  - Database: `~/.aira/aira.db`
+  - LiteRT-LM cache: `~/.aira/litert-cache/`
+  - Downloaded models: `~/.litert-lm/models/medgemma-2-e4b-it.litertlm/`
+- **Adding LiteRT-LM Tools:** Implement `ToolSet` / `OpenApiTool` and register it via `ToolRegistry.register(...)` in [`ToolRegistry.kt`](composeApp/src/desktopMain/kotlin/com/buddhilive/aira/inference/ToolRegistry.kt).
+
+## 📦 Packaging Native Distributions
+
+Native desktop installers must be built on their target operating system:
+
+```powershell
+# Standalone runnable app directory (no WiX required on Windows)
+.\gradlew.bat :composeApp:createDistributable
+
+# Platform-specific installers
+.\gradlew.bat :composeApp:packageMsi   # Windows (requires WiX Toolset v3.11+)
+./gradlew :composeApp:packageDmg       # macOS
+./gradlew :composeApp:packageDeb       # Linux
+```
+
+## 📄 License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
 
 ---
 
 Built for the next generation of medical research. Open Source and Privacy-First.
-
