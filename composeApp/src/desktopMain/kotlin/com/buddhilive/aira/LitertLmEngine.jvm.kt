@@ -47,12 +47,16 @@ private object LitertLmManager {
     var activeCompactionCutoffId: String? = null
 
     var activeCompactionConversation: Conversation? = null
+    var activePubMedQueryConversation: Conversation? = null
 
     @Volatile
     var cancelRequested: Boolean = false
 
     @Volatile
     var compactionCancelRequested: Boolean = false
+
+    @Volatile
+    var pubMedQueryCancelRequested: Boolean = false
 
     @Volatile
     var windowsDxcLoaded: Boolean = false
@@ -137,7 +141,13 @@ private object LitertLmManager {
         activeCompactionConversation = null
     }
 
+    fun closePubMedQueryConversationLocked() {
+        runCatching { activePubMedQueryConversation?.close() }
+        activePubMedQueryConversation = null
+    }
+
     fun closeAllLocked() {
+        closePubMedQueryConversationLocked()
         closeCompactionConversationLocked()
         closeConversationLocked()
         runCatching { engine?.close() }
@@ -210,7 +220,7 @@ private object LitertLmManager {
         }
     }
 
-    fun buildContents(message: ChatMessage): Contents {
+    fun buildContents(message: ChatMessage, textOverride: String? = null): Contents {
         val parts = mutableListOf<Content>()
         // Per MedGemma 2 guidance: images BEFORE text, audio AFTER text.
         message.attachments
@@ -222,7 +232,7 @@ private object LitertLmManager {
                 }
             }
 
-        val text = message.content.trim()
+        val text = (textOverride ?: message.content).trim()
         if (text.isNotEmpty()) {
             parts += Content.Text(text)
         } else if (message.attachments.isNotEmpty()) {
@@ -400,7 +410,8 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
 
         val lastHistoryId = request.history.lastOrNull()?.id
         val compactionCutoffId = request.compaction?.cutoffMessageId
-        val canReuse = LitertLmManager.activeConversation != null &&
+        val canReuse = !request.forceRebuildConversation &&
+            LitertLmManager.activeConversation != null &&
             LitertLmManager.activeConversationId == request.conversationId &&
             LitertLmManager.activeSystemPrompt == request.systemPrompt &&
             LitertLmManager.activeHistoryCount == request.history.size &&
@@ -439,7 +450,10 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
         }
     }
 
-    val userContents = LitertLmManager.buildContents(request.userMessage)
+    val userContents = LitertLmManager.buildContents(
+        message = request.userMessage,
+        textOverride = request.groundedUserPromptOverride,
+    )
     if (userContents.contents.isEmpty()) {
         throw IllegalArgumentException("Message has no text or readable attachments.")
     }
@@ -467,11 +481,11 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
         }
     } finally {
         synchronized(LitertLmManager.lock) {
-            if (succeeded) {
+            if (succeeded && !request.forceRebuildConversation) {
                 // Account for the completed user turn; the assistant turn ID will be passed on next send
                 LitertLmManager.activeHistoryCount = -1
             } else {
-                // Force rebuild on next turn so cancelled/errored state never corrupts KV cache
+                // Rebuild on next turn so ephemeral grounded abstracts or cancelled state never linger in KV cache
                 LitertLmManager.closeConversationLocked()
             }
         }
@@ -533,6 +547,57 @@ actual suspend fun summarizeForCompaction(
 actual fun cancelActiveCompaction() {
     LitertLmManager.compactionCancelRequested = true
     val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeCompactionConversation }
+    runCatching { conv?.cancelProcess() }
+}
+
+actual suspend fun generatePubMedQuery(
+    systemPrompt: String,
+    prompt: String,
+): String = withContext(Dispatchers.IO) {
+    LitertLmManager.pubMedQueryCancelRequested = false
+    val tempConv = synchronized(LitertLmManager.lock) {
+        val eng = LitertLmManager.engine
+            ?: throw IllegalStateException("Inference engine is not initialized.")
+        // Close active chat session so the single local engine has full KV cache available
+        LitertLmManager.closeConversationLocked()
+        LitertLmManager.closePubMedQueryConversationLocked()
+        val convConfig = ConversationConfig(
+            systemInstruction = systemPrompt.trim().takeIf { it.isNotEmpty() }?.let { Contents.of(it) },
+            initialMessages = emptyList(),
+            tools = emptyList(),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        eng.createConversation(convConfig).also {
+            LitertLmManager.activePubMedQueryConversation = it
+        }
+    }
+
+    try {
+        if (LitertLmManager.pubMedQueryCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("PubMed query generation cancelled.")
+        }
+        val response = tempConv.sendMessage(
+            contents = Contents.of(prompt),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        if (LitertLmManager.pubMedQueryCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("PubMed query generation cancelled.")
+        }
+        LitertLmManager.extractText(response).trim()
+    } finally {
+        synchronized(LitertLmManager.lock) {
+            if (LitertLmManager.activePubMedQueryConversation === tempConv) {
+                LitertLmManager.closePubMedQueryConversationLocked()
+            } else {
+                runCatching { tempConv.close() }
+            }
+        }
+    }
+}
+
+actual fun cancelActivePubMedQuery() {
+    LitertLmManager.pubMedQueryCancelRequested = true
+    val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activePubMedQueryConversation }
     runCatching { conv?.cancelProcess() }
 }
 

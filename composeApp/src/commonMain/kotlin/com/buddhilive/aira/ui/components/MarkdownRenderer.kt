@@ -39,7 +39,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.buddhilive.aira.openExternalUrl
 import kotlinx.coroutines.delay
 
 sealed class MarkdownBlock {
@@ -193,6 +196,7 @@ private fun splitTableRow(line: String): List<String> {
 fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
+    citationUrls: Map<Int, String> = emptyMap(),
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
@@ -212,7 +216,7 @@ fun MarkdownText(
                         else -> MaterialTheme.typography.titleSmall
                     }
                     Text(
-                        text = buildInlineMarkdown(block.text, codeBg, primary),
+                        text = buildInlineMarkdown(block.text, codeBg, primary, citationUrls),
                         style = style.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(top = if (block.level <= 2) 6.dp else 2.dp),
@@ -221,7 +225,7 @@ fun MarkdownText(
 
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = buildInlineMarkdown(block.text, codeBg, primary),
+                        text = buildInlineMarkdown(block.text, codeBg, primary, citationUrls),
                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -239,7 +243,7 @@ fun MarkdownText(
                             modifier = Modifier.padding(end = 8.dp),
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, codeBg, primary),
+                            text = buildInlineMarkdown(block.text, codeBg, primary, citationUrls),
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -258,7 +262,7 @@ fun MarkdownText(
                             modifier = Modifier.widthIn(min = 22.dp).padding(end = 6.dp),
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, codeBg, primary),
+                            text = buildInlineMarkdown(block.text, codeBg, primary, citationUrls),
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -280,7 +284,7 @@ fun MarkdownText(
                                 .background(MaterialTheme.colorScheme.primary),
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, codeBg, primary),
+                            text = buildInlineMarkdown(block.text, codeBg, primary, citationUrls),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontStyle = FontStyle.Italic,
                                 lineHeight = 22.sp,
@@ -296,7 +300,13 @@ fun MarkdownText(
                 }
 
                 is MarkdownBlock.Table -> {
-                    MarkdownTable(headers = block.headers, rows = block.rows, codeBg = codeBg, primary = primary)
+                    MarkdownTable(
+                        headers = block.headers,
+                        rows = block.rows,
+                        codeBg = codeBg,
+                        primary = primary,
+                        citationUrls = citationUrls,
+                    )
                 }
 
                 MarkdownBlock.HorizontalRule -> {
@@ -396,6 +406,7 @@ private fun MarkdownTable(
     rows: List<List<String>>,
     codeBg: Color,
     primary: Color,
+    citationUrls: Map<Int, String> = emptyMap(),
 ) {
     val scrollState = rememberScrollState()
     val borderColor = MaterialTheme.colorScheme.outlineVariant
@@ -414,7 +425,7 @@ private fun MarkdownTable(
             ) {
                 headers.forEachIndexed { colIndex, header ->
                     Text(
-                        text = buildInlineMarkdown(header, codeBg, primary),
+                        text = buildInlineMarkdown(header, codeBg, primary, citationUrls),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
@@ -440,7 +451,7 @@ private fun MarkdownTable(
                     headers.indices.forEach { colIndex ->
                         val cell = row.getOrNull(colIndex) ?: ""
                         Text(
-                            text = buildInlineMarkdown(cell, codeBg, primary),
+                            text = buildInlineMarkdown(cell, codeBg, primary, citationUrls),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontSize = 13.sp,
                                 lineHeight = 19.sp,
@@ -464,8 +475,9 @@ private fun buildInlineMarkdown(
     text: String,
     codeBg: Color,
     linkColor: Color,
+    citationUrls: Map<Int, String> = emptyMap(),
 ): AnnotatedString {
-    val pattern = Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|\\*[^*]+\\*|\\[[^\\]]+\\]\\([^)]+\\))")
+    val pattern = Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|\\*[^*]+\\*|\\[[^\\]]+\\]\\([^)]+\\)|\\[\\d+\\])")
     return buildAnnotatedString {
         var lastIndex = 0
         for (match in pattern.findAll(text)) {
@@ -499,17 +511,60 @@ private fun buildInlineMarkdown(
                     pop()
                 }
 
-                token.startsWith("[") -> {
+                token.startsWith("[") && token.contains("](") && token.endsWith(")") -> {
                     val labelEnd = token.indexOf("](")
                     if (labelEnd > 1) {
                         val label = token.substring(1, labelEnd)
-                        pushStyle(
-                            SpanStyle(
-                                color = linkColor,
-                                textDecoration = TextDecoration.Underline,
+                        val url = token.substring(labelEnd + 2, token.length - 1).trim()
+                        if (url.startsWith("http://") || url.startsWith("https://")) {
+                            pushLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "url:$url",
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            color = linkColor,
+                                            textDecoration = TextDecoration.Underline,
+                                        ),
+                                    ),
+                                    linkInteractionListener = { openExternalUrl(url) },
+                                ),
+                            )
+                            append(label)
+                            pop()
+                        } else {
+                            pushStyle(
+                                SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            )
+                            append(label)
+                            pop()
+                        }
+                    } else {
+                        append(token)
+                    }
+                }
+
+                token.matches(Regex("\\[\\d+\\]")) -> {
+                    val index = token.substring(1, token.length - 1).toIntOrNull()
+                    val url = index?.let { citationUrls[it] }
+                    if (url != null) {
+                        pushLink(
+                            LinkAnnotation.Clickable(
+                                tag = "pmid:$index",
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        color = linkColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        background = linkColor.copy(alpha = 0.12f),
+                                    ),
+                                ),
+                                linkInteractionListener = { openExternalUrl(url) },
                             ),
                         )
-                        append(label)
+                        append(token)
                         pop()
                     } else {
                         append(token)

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.buddhilive.aira.cancelActiveCompaction
 import com.buddhilive.aira.cancelActiveInference
+import com.buddhilive.aira.cancelActivePubMedQuery
 import com.buddhilive.aira.closeInferenceEngine
 import com.buddhilive.aira.copyAttachmentsToConversation
 import com.buddhilive.aira.currentTimeMillis
@@ -15,6 +16,7 @@ import com.buddhilive.aira.data.AiraStore
 import com.buddhilive.aira.deleteInstalledModel
 import com.buddhilive.aira.deletePartialModelFiles
 import com.buddhilive.aira.downloadModelFile
+import com.buddhilive.aira.generatePubMedQuery
 import com.buddhilive.aira.getInstalledModelPath
 import com.buddhilive.aira.initializeInferenceEngine
 import com.buddhilive.aira.inspectLocalModel
@@ -42,6 +44,13 @@ import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.ModelFileMetadata
+import com.buddhilive.aira.model.PUBMED_MAX_RESULTS
+import com.buddhilive.aira.model.PUBMED_QUERY_SYSTEM_PROMPT
+import com.buddhilive.aira.model.PubMedArticle
+import com.buddhilive.aira.model.PubMedGrounding
+import com.buddhilive.aira.model.PubMedKeyValidationResult
+import com.buddhilive.aira.model.PubMedKeyValidationStatus
+import com.buddhilive.aira.model.PubMedSearchResult
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.TokenValidationResult
 import com.buddhilive.aira.model.buildCompactionChunks
@@ -50,9 +59,11 @@ import com.buddhilive.aira.model.estimateConversationContextTokens
 import com.buddhilive.aira.model.estimateTextTokens
 import com.buddhilive.aira.model.messagesAfterCutoff
 import com.buddhilive.aira.pickAttachments
+import com.buddhilive.aira.searchPubMed
 import com.buddhilive.aira.streamInference
 import com.buddhilive.aira.summarizeForCompaction
 import com.buddhilive.aira.validateHfTokenAndRepo
+import com.buddhilive.aira.validatePubMedApiKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -86,6 +97,18 @@ class ChatStateHolder(
         private set
 
     var streamingMessageId by mutableStateOf<String?>(null)
+        private set
+
+    var isSearchingPubMed by mutableStateOf(false)
+        private set
+
+    var newChatPubMedEnabled by mutableStateOf(false)
+        private set
+
+    var pubmedKeyValidationStatus by mutableStateOf(PubMedKeyValidationStatus.IDLE)
+        private set
+
+    var pubmedKeyValidationMessage by mutableStateOf<String?>(null)
         private set
 
     var isCompacting by mutableStateOf(false)
@@ -158,12 +181,16 @@ class ChatStateHolder(
     private var compactionJob: Job? = null
     private var engineInitJob: Job? = null
     private var validationJob: Job? = null
+    private var pubmedValidationJob: Job? = null
     private var downloadJob: Job? = null
     private var nextIdCounter = 1L
     private var compactionDismissedConvId: String? = null
 
     val activeConversation: Conversation?
         get() = conversations.firstOrNull { it.id == activeConversationId }
+
+    val activePubMedEnabled: Boolean
+        get() = activeConversation?.pubmedEnabled ?: newChatPubMedEnabled
 
     val sortedConversations: List<Conversation>
         get() = conversations.sortedByDescending { it.updatedAtMs }
@@ -415,11 +442,25 @@ class ChatStateHolder(
         cancelCompaction()
         stopStreaming()
         activeConversationId = null
+        newChatPubMedEnabled = false
         compactionError = null
         compactionDismissedConvId = null
         inputText = ""
         pendingAttachments = emptyList()
         attachmentErrors = emptyList()
+    }
+
+    fun togglePubMedEnabled() {
+        val conv = activeConversation
+        if (conv == null) {
+            newChatPubMedEnabled = !newChatPubMedEnabled
+        } else {
+            val next = !conv.pubmedEnabled
+            conversations = conversations.map { c ->
+                if (c.id == conv.id) c.copy(pubmedEnabled = next) else c
+            }
+            persistConversation(conv.id)
+        }
     }
 
     fun selectConversation(id: String) {
@@ -512,6 +553,7 @@ class ChatStateHolder(
                 title = autoTitle,
                 messages = listOf(userMessage, assistantPlaceholder),
                 updatedAtMs = now,
+                pubmedEnabled = newChatPubMedEnabled,
             )
             conversations = listOf(newConv) + conversations
             activeConversationId = targetConvId
@@ -654,24 +696,50 @@ class ChatStateHolder(
         streamingJob?.cancel()
         streamingMessageId = assistantMessageId
 
-        val request = GenerationRequest(
-            conversationId = conversationId,
-            history = history,
-            userMessage = userMessage,
-            thinkingEnabled = settings.thinkingEnabled,
-            systemPrompt = settings.systemPrompt,
-            contextLengthTokens = settings.contextLengthTokens,
-            compaction = compaction,
-        )
+        val pubmedEnabled = conversations.firstOrNull { it.id == conversationId }?.pubmedEnabled == true
+        val shouldSearchPubMed = pubmedEnabled && userMessage.content.isNotBlank()
 
         val thoughtBuffer = StringBuilder()
         val textBuffer = StringBuilder()
         var thinkingFinished = false
         var turnSucceeded = false
         var reportedTokenCount: Int? = null
+        var groundingResult: PubMedGrounding? = null
 
         streamingJob = scope.launch {
             try {
+                var groundedPromptOverride: String? = null
+                if (shouldSearchPubMed) {
+                    isSearchingPubMed = true
+                    val fetched = runPubMedGroundingPipeline(
+                        history = history,
+                        userPrompt = userMessage.content,
+                    )
+                    isSearchingPubMed = false
+                    groundingResult = fetched
+                    updateAssistantMessage(conversationId, assistantMessageId) { msg ->
+                        msg.copy(pubmedGrounding = fetched)
+                    }
+                    if (fetched.articles.isNotEmpty()) {
+                        groundedPromptOverride = buildGroundedUserPrompt(
+                            userPrompt = userMessage.content,
+                            articles = fetched.articles,
+                        )
+                    }
+                }
+
+                val request = GenerationRequest(
+                    conversationId = conversationId,
+                    history = history,
+                    userMessage = userMessage,
+                    thinkingEnabled = settings.thinkingEnabled,
+                    systemPrompt = settings.systemPrompt,
+                    contextLengthTokens = settings.contextLengthTokens,
+                    compaction = compaction,
+                    groundedUserPromptOverride = groundedPromptOverride,
+                    forceRebuildConversation = groundedPromptOverride != null,
+                )
+
                 streamInference(request).collect { chunk ->
                     if (chunk.thoughtDelta.isNotEmpty()) {
                         thoughtBuffer.append(chunk.thoughtDelta)
@@ -690,6 +758,7 @@ class ChatStateHolder(
                             reasoning = thoughtBuffer.toString(),
                             content = textBuffer.toString(),
                             isThinkingDone = thinkingFinished,
+                            pubmedGrounding = groundingResult,
                         )
                     }
                 }
@@ -698,23 +767,27 @@ class ChatStateHolder(
                         reasoning = thoughtBuffer.toString(),
                         content = textBuffer.toString(),
                         isThinkingDone = true,
+                        pubmedGrounding = groundingResult,
                     )
                 }
-                if (reportedTokenCount != null) {
+                if (reportedTokenCount != null && groundedPromptOverride == null) {
                     updateConversationContextTokens(conversationId, reportedTokenCount)
                 }
                 turnSucceeded = true
             } catch (e: CancellationException) {
+                isSearchingPubMed = false
                 updateAssistantMessage(conversationId, assistantMessageId) { msg ->
                     msg.copy(
                         reasoning = thoughtBuffer.toString(),
                         content = textBuffer.toString(),
                         isThinkingDone = true,
                         isStopped = true,
+                        pubmedGrounding = groundingResult,
                     )
                 }
                 throw e
             } catch (t: Throwable) {
+                isSearchingPubMed = false
                 val chatError = mapGenerationError(t)
                 updateAssistantMessage(conversationId, assistantMessageId) { msg ->
                     msg.copy(
@@ -722,9 +795,11 @@ class ChatStateHolder(
                         content = textBuffer.toString(),
                         isThinkingDone = true,
                         error = chatError,
+                        pubmedGrounding = groundingResult,
                     )
                 }
             } finally {
+                isSearchingPubMed = false
                 if (streamingMessageId == assistantMessageId) {
                     streamingMessageId = null
                 }
@@ -735,6 +810,155 @@ class ChatStateHolder(
                 }
             }
         }
+    }
+
+    private suspend fun runPubMedGroundingPipeline(
+        history: List<ChatMessage>,
+        userPrompt: String,
+    ): PubMedGrounding {
+        val contextSnippet = history
+            .filter { it.error == null && it.content.isNotBlank() }
+            .takeLast(4)
+            .joinToString("\n") { msg ->
+                val role = if (msg.role == MessageRole.USER) "User" else "Assistant"
+                "$role: ${msg.content.trim().take(240)}"
+            }
+        val queryPrompt = buildString {
+            if (contextSnippet.isNotBlank()) {
+                append("Recent conversation context:\n")
+                append(contextSnippet)
+                append("\n\n")
+            }
+            append("Current user question:\n")
+            append(userPrompt.trim())
+        }
+
+        val generatedQuery = try {
+            cleanPubMedQuery(
+                generatePubMedQuery(
+                    systemPrompt = PUBMED_QUERY_SYSTEM_PROMPT,
+                    prompt = queryPrompt,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ""
+        }
+
+        val primaryQuery = generatedQuery.ifBlank { simplifyPubMedQuery(userPrompt) }
+        if (primaryQuery.isBlank()) {
+            return PubMedGrounding(
+                query = "",
+                fallbackNotice = "Could not build a PubMed query. Answering without PubMed grounding.",
+            )
+        }
+
+        val apiKey = settings.pubmedApiKey.trim()
+        val firstResult = searchPubMed(primaryQuery, apiKey, PUBMED_MAX_RESULTS)
+        if (firstResult is PubMedSearchResult.Success) {
+            return PubMedGrounding(
+                query = firstResult.query,
+                articles = firstResult.articles,
+            )
+        }
+        if (firstResult is PubMedSearchResult.Error) {
+            return PubMedGrounding(
+                query = firstResult.query,
+                fallbackNotice = "PubMed unavailable (${firstResult.message}). Answering without PubMed grounding.",
+            )
+        }
+
+        // Auto-retry once with a simplified keyword query on 0 hits
+        val fallbackQuery = simplifyPubMedQuery(primaryQuery)
+            .takeIf { it.isNotBlank() && !it.equals(primaryQuery, ignoreCase = true) }
+            ?: simplifyPubMedQuery(userPrompt).takeIf {
+                it.isNotBlank() && !it.equals(primaryQuery, ignoreCase = true)
+            }
+
+        if (fallbackQuery != null) {
+            val retryResult = searchPubMed(fallbackQuery, apiKey, PUBMED_MAX_RESULTS)
+            return when (retryResult) {
+                is PubMedSearchResult.Success -> PubMedGrounding(
+                    query = retryResult.query,
+                    articles = retryResult.articles,
+                )
+                is PubMedSearchResult.NoResults -> PubMedGrounding(
+                    query = retryResult.query,
+                    fallbackNotice = "No matching PubMed articles found (also tried \"$fallbackQuery\"). Answering without PubMed grounding.",
+                )
+                is PubMedSearchResult.Error -> PubMedGrounding(
+                    query = retryResult.query,
+                    fallbackNotice = "PubMed unavailable (${retryResult.message}). Answering without PubMed grounding.",
+                )
+            }
+        }
+
+        return PubMedGrounding(
+            query = primaryQuery,
+            fallbackNotice = "No matching PubMed articles found. Answering without PubMed grounding.",
+        )
+    }
+
+    private fun cleanPubMedQuery(raw: String): String {
+        val firstLine = raw.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        return firstLine
+            .removePrefix("Query:")
+            .removePrefix("query:")
+            .trim()
+            .trim('`', '"', '\'')
+            .replace(Regex("[.?!;]+$"), "")
+            .trim()
+    }
+
+    private fun simplifyPubMedQuery(text: String): String {
+        val stopWords = setOf(
+            "the", "a", "an", "and", "or", "not", "of", "for", "to", "in", "on", "with", "at", "by",
+            "from", "is", "are", "was", "were", "be", "been", "being", "what", "which", "who", "how",
+            "why", "when", "where", "does", "do", "did", "can", "could", "should", "would", "about",
+            "between", "into", "this", "that", "these", "those", "there", "their", "have", "has", "had",
+            "explain", "describe", "compare", "tell", "me", "please", "latest", "recent", "research",
+            "studies", "study", "evidence", "pubmed", "paper", "papers", "article", "articles",
+        )
+        return text
+            .replace(Regex("[^a-zA-Z0-9\\s-]"), " ")
+            .split(Regex("\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 3 && it.lowercase() !in stopWords }
+            .distinctBy { it.lowercase() }
+            .take(4)
+            .joinToString(" ")
+    }
+
+    private fun buildGroundedUserPrompt(
+        userPrompt: String,
+        articles: List<PubMedArticle>,
+    ): String = buildString {
+        append("[PubMed Literature Context]\n")
+        append(
+            "Use the PubMed articles below to ground your response. " +
+                "Cite supporting statements inline using bracketed numbers like [1] or [2]. " +
+                "Do NOT fabricate citations or PMIDs not listed below.\n\n",
+        )
+        articles.forEach { article ->
+            append("[${article.index}] ${article.title}")
+            val meta = listOfNotNull(
+                article.authors.takeIf { it.isNotBlank() },
+                article.journal.takeIf { it.isNotBlank() },
+                article.year.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            if (meta.isNotEmpty()) append(" — $meta")
+            append(" (PMID: ${article.pmid})\n")
+            if (article.abstractText.isNotBlank()) {
+                append("Abstract: ${article.abstractText}\n")
+            }
+            append("\n")
+        }
+        append("[User Question]\n")
+        append(userPrompt.trim())
     }
 
     private fun updateConversationContextTokens(conversationId: String, tokens: Int?) {
@@ -972,10 +1196,12 @@ class ChatStateHolder(
         val activeId = streamingMessageId
         val convId = activeConversationId
         if (activeId != null) {
+            cancelActivePubMedQuery()
             cancelActiveInference()
         }
         streamingJob?.cancel()
         streamingJob = null
+        isSearchingPubMed = false
         streamingMessageId = null
         if (activeId != null && convId != null) {
             persistConversation(convId)
@@ -1041,6 +1267,39 @@ class ChatStateHolder(
             }
         }
         persistSettings()
+    }
+
+    fun updatePubMedApiKey(key: String) {
+        val cleaned = key.trim()
+        if (cleaned == settings.pubmedApiKey) return
+        settings = settings.copy(pubmedApiKey = cleaned)
+        pubmedKeyValidationStatus = PubMedKeyValidationStatus.IDLE
+        pubmedKeyValidationMessage = null
+        persistSettings()
+    }
+
+    fun verifyPubMedApiKey() {
+        val key = settings.pubmedApiKey.trim()
+        if (key.isEmpty()) return
+        pubmedValidationJob?.cancel()
+        pubmedKeyValidationStatus = PubMedKeyValidationStatus.VALIDATING
+        pubmedKeyValidationMessage = "Verifying PubMed API key with NCBI…"
+        pubmedValidationJob = scope.launch {
+            when (val result = validatePubMedApiKey(key)) {
+                is PubMedKeyValidationResult.Valid -> {
+                    pubmedKeyValidationStatus = PubMedKeyValidationStatus.VALID
+                    pubmedKeyValidationMessage = result.message
+                }
+                is PubMedKeyValidationResult.Invalid -> {
+                    pubmedKeyValidationStatus = PubMedKeyValidationStatus.INVALID
+                    pubmedKeyValidationMessage = result.message
+                }
+                is PubMedKeyValidationResult.Error -> {
+                    pubmedKeyValidationStatus = PubMedKeyValidationStatus.ERROR
+                    pubmedKeyValidationMessage = result.message
+                }
+            }
+        }
     }
 
     fun verifyHfToken() {

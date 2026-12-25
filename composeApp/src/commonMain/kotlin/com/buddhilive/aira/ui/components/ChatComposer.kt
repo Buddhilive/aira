@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AudioFile
@@ -85,6 +86,7 @@ fun ChatComposer(
     attachments: List<AttachedFile>,
     attachmentErrors: List<String>,
     thinkingEnabled: Boolean,
+    pubmedEnabled: Boolean = false,
     isStreaming: Boolean,
     enabled: Boolean = true,
     isModelReady: Boolean = enabled,
@@ -95,6 +97,7 @@ fun ChatComposer(
     canCompactNow: Boolean = false,
     onInputChange: (String) -> Unit,
     onToggleThinking: () -> Unit,
+    onTogglePubMed: () -> Unit = {},
     onPickAttachments: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
@@ -422,6 +425,55 @@ fun ChatComposer(
                                     fontWeight = if (thinkingEnabled) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (thinkingEnabled) {
                                         MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+
+                        // Quick toggle pill for PubMed literature grounding
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (pubmedEnabled) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .border(
+                                    1.dp,
+                                    if (pubmedEnabled) {
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .clickable(enabled = enabled, onClick = onTogglePubMed),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                                    contentDescription = null,
+                                    tint = if (pubmedEnabled) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "PubMed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (pubmedEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (pubmedEnabled) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },

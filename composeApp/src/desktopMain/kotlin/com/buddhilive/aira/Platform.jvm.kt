@@ -13,9 +13,12 @@ import com.buddhilive.aira.model.MAX_AUDIO_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_IMAGES_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_IMAGE_FILE_BYTES
 import com.buddhilive.aira.model.PersistedAppState
+import com.buddhilive.aira.model.PubMedKeyValidationResult
+import com.buddhilive.aira.model.PubMedSearchResult
 import com.buddhilive.aira.model.SUPPORTED_AUDIO_EXTENSIONS
 import com.buddhilive.aira.model.SUPPORTED_IMAGE_EXTENSIONS
 import com.buddhilive.aira.model.formatBytes
+import com.buddhilive.aira.pubmed.PubMedClient
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
@@ -242,3 +245,12 @@ actual fun openExternalUrl(url: String) {
         }
     }
 }
+
+actual suspend fun searchPubMed(
+    query: String,
+    apiKey: String,
+    maxResults: Int,
+): PubMedSearchResult = PubMedClient.searchAndFetch(query, apiKey, maxResults)
+
+actual suspend fun validatePubMedApiKey(apiKey: String): PubMedKeyValidationResult =
+    PubMedClient.validateApiKey(apiKey)

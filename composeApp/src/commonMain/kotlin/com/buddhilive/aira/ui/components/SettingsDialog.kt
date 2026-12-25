@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -81,6 +82,8 @@ import com.buddhilive.aira.model.MEDGEMMA_MODEL_URL
 import com.buddhilive.aira.model.ModelDownloadError
 import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadStatus
+import com.buddhilive.aira.model.NCBI_ACCOUNT_SETTINGS_URL
+import com.buddhilive.aira.model.PubMedKeyValidationStatus
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.model.formatEta
@@ -119,18 +122,24 @@ fun SettingsDialog(
     onReloadEngine: () -> Unit,
     onHfTokenChange: (String) -> Unit,
     onVerifyHfToken: () -> Unit,
+    pubmedKeyValidationStatus: PubMedKeyValidationStatus = PubMedKeyValidationStatus.IDLE,
+    pubmedKeyValidationMessage: String? = null,
+    onPubMedApiKeyChange: (String) -> Unit = {},
+    onVerifyPubMedApiKey: () -> Unit = {},
     onStartModelDownload: () -> Unit,
     onCancelModelDownload: () -> Unit,
     onRemoveModel: () -> Unit,
     onClearAllChats: () -> Unit,
 ) {
     var showToken by remember { mutableStateOf(false) }
+    var showPubMedKey by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmRemoveModel by remember { mutableStateOf(false) }
 
     val isDownloadingOrChecking = downloadStatus == ModelDownloadStatus.DOWNLOADING ||
         downloadStatus == ModelDownloadStatus.CHECKING
     val hasToken = settings.hfToken.isNotBlank()
+    val hasPubMedKey = settings.pubmedApiKey.isNotBlank()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -480,6 +489,134 @@ fun SettingsDialog(
                             onCancel = onCancelModelDownload,
                             onRemove = { confirmRemoveModel = true },
                         )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 4. PubMed API (Optional Grounding Quota)
+                    SettingsSection(
+                        icon = Icons.AutoMirrored.Outlined.MenuBook,
+                        title = "PubMed API (Optional)",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            OutlinedTextField(
+                                value = settings.pubmedApiKey,
+                                onValueChange = onPubMedApiKeyChange,
+                                label = { Text("NCBI / PubMed API Key") },
+                                placeholder = { Text("Optional — increases quota to 10 req/s") },
+                                singleLine = true,
+                                isError = pubmedKeyValidationStatus == PubMedKeyValidationStatus.INVALID,
+                                visualTransformation = if (showPubMedKey) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showPubMedKey = !showPubMedKey }) {
+                                        Icon(
+                                            imageVector = if (showPubMedKey) {
+                                                Icons.Outlined.VisibilityOff
+                                            } else {
+                                                Icons.Outlined.Visibility
+                                            },
+                                            contentDescription = if (showPubMedKey) "Hide API key" else "Show API key",
+                                        )
+                                    }
+                                },
+                                supportingText = {
+                                    val msg = pubmedKeyValidationMessage
+                                    if (msg != null) {
+                                        Text(
+                                            text = msg,
+                                            color = when (pubmedKeyValidationStatus) {
+                                                PubMedKeyValidationStatus.VALID -> MaterialTheme.colorScheme.primary
+                                                PubMedKeyValidationStatus.INVALID,
+                                                PubMedKeyValidationStatus.ERROR,
+                                                -> MaterialTheme.colorScheme.error
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    } else {
+                                        Text("Stored locally in ~/.aira/aira.db. Without a key, PubMed allows 3 requests/sec.")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            OutlinedButton(
+                                onClick = onVerifyPubMedApiKey,
+                                enabled = hasPubMedKey &&
+                                    pubmedKeyValidationStatus != PubMedKeyValidationStatus.VALIDATING,
+                                modifier = Modifier.padding(top = 8.dp).height(52.dp),
+                            ) {
+                                if (pubmedKeyValidationStatus == PubMedKeyValidationStatus.VALIDATING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.VerifiedUser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verify")
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(10.dp),
+                                ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "How to get a free PubMed API key (3 → 10 req/s):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "1. Sign in to your NCBI / PubMed account.\n" +
+                                        "2. Open Account Settings and scroll to API Key Management.\n" +
+                                        "3. Click Create an API Key and paste it above.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(onClick = { openExternalUrl(NCBI_ACCOUNT_SETTINGS_URL) }) {
+                                        Text(
+                                            text = "Open NCBI Account Settings",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

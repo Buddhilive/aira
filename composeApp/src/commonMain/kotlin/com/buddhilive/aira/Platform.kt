@@ -11,6 +11,8 @@ import com.buddhilive.aira.model.InferenceConfigSnapshot
 import com.buddhilive.aira.model.LocalModelState
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.PersistedAppState
+import com.buddhilive.aira.model.PubMedKeyValidationResult
+import com.buddhilive.aira.model.PubMedSearchResult
 import com.buddhilive.aira.model.StreamChunk
 import com.buddhilive.aira.model.SummarizationResult
 import com.buddhilive.aira.model.TokenValidationResult
@@ -82,6 +84,21 @@ expect suspend fun summarizeForCompaction(
 ): SummarizationResult
 
 expect fun cancelActiveCompaction()
+
+expect suspend fun generatePubMedQuery(
+    systemPrompt: String,
+    prompt: String,
+): String
+
+expect suspend fun searchPubMed(
+    query: String,
+    apiKey: String,
+    maxResults: Int,
+): PubMedSearchResult
+
+expect suspend fun validatePubMedApiKey(apiKey: String): PubMedKeyValidationResult
+
+expect fun cancelActivePubMedQuery()
 
 expect fun cancelActiveInference()
 

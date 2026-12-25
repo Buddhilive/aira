@@ -268,6 +268,7 @@ fun ChatMessageArea(
     conversationId: String?,
     messages: List<ChatMessage>,
     streamingMessageId: String?,
+    isSearchingPubMed: Boolean = false,
     isModelReady: Boolean,
     compactionCutoffMessageId: String? = null,
     onSelectPrompt: (String) -> Unit,
@@ -337,6 +338,7 @@ fun ChatMessageArea(
                             MessageRole.ASSISTANT -> AssistantMessageRow(
                                 message = message,
                                 isStreaming = message.id == streamingMessageId,
+                                isSearchingPubMed = isSearchingPubMed && message.id == streamingMessageId,
                                 showRegenerate = isModelReady && index == latestAssistantIndex && streamingMessageId == null,
                                 onRegenerate = onRegenerate,
                                 onOpenSettings = onOpenSettings,

@@ -9,6 +9,7 @@ import com.buddhilive.aira.model.ContextCompactionState
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.PersistedAppState
+import com.buddhilive.aira.model.PubMedGrounding
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.sql.Connection
@@ -64,7 +65,8 @@ object AiraDatabase {
                             title TEXT NOT NULL,
                             updated_at_ms INTEGER NOT NULL,
                             compaction_json TEXT,
-                            context_tokens INTEGER
+                            context_tokens INTEGER,
+                            pubmed_enabled INTEGER NOT NULL DEFAULT 0
                         )
                         """.trimIndent(),
                     )
@@ -80,6 +82,7 @@ object AiraDatabase {
                             is_thinking_done INTEGER NOT NULL DEFAULT 0,
                             is_stopped INTEGER NOT NULL DEFAULT 0,
                             error_json TEXT,
+                            pubmed_json TEXT,
                             timestamp_ms INTEGER NOT NULL,
                             FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                         )
@@ -109,6 +112,7 @@ object AiraDatabase {
                 }
 
                 ensureConversationCompactionColumns(conn)
+                ensurePubMedColumns(conn)
                 migrateLegacySettingsIfNeeded(conn)
             }
             initialized = true
@@ -132,6 +136,36 @@ object AiraDatabase {
         if ("context_tokens" !in existingColumns) {
             conn.createStatement().use { st ->
                 st.execute("ALTER TABLE conversations ADD COLUMN context_tokens INTEGER")
+            }
+        }
+    }
+
+    private fun ensurePubMedColumns(conn: Connection) {
+        val convColumns = mutableSetOf<String>()
+        conn.createStatement().use { st ->
+            st.executeQuery("PRAGMA table_info(conversations)").use { rs ->
+                while (rs.next()) {
+                    convColumns += rs.getString("name").lowercase()
+                }
+            }
+        }
+        if ("pubmed_enabled" !in convColumns) {
+            conn.createStatement().use { st ->
+                st.execute("ALTER TABLE conversations ADD COLUMN pubmed_enabled INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val msgColumns = mutableSetOf<String>()
+        conn.createStatement().use { st ->
+            st.executeQuery("PRAGMA table_info(messages)").use { rs ->
+                while (rs.next()) {
+                    msgColumns += rs.getString("name").lowercase()
+                }
+            }
+        }
+        if ("pubmed_json" !in msgColumns) {
+            conn.createStatement().use { st ->
+                st.execute("ALTER TABLE messages ADD COLUMN pubmed_json TEXT")
             }
         }
     }
@@ -232,7 +266,7 @@ object AiraDatabase {
                 conn.prepareStatement(
                     """
                     SELECT id, conversation_id, role, content, reasoning, is_thinking_done,
-                           is_stopped, error_json, timestamp_ms
+                           is_stopped, error_json, pubmed_json, timestamp_ms
                     FROM messages
                     ORDER BY conversation_id, seq ASC
                     """.trimIndent(),
@@ -248,6 +282,10 @@ object AiraDatabase {
                             val error = errJson?.let { raw ->
                                 runCatching { json.decodeFromString(ChatError.serializer(), raw) }.getOrNull()
                             }
+                            val pubmedJson = rs.getString("pubmed_json")
+                            val pubmedGrounding = pubmedJson?.let { raw ->
+                                runCatching { json.decodeFromString(PubMedGrounding.serializer(), raw) }.getOrNull()
+                            }
 
                             messagesByConv.getOrPut(convId) { mutableListOf() }.add(
                                 ChatMessage(
@@ -260,6 +298,7 @@ object AiraDatabase {
                                     isThinkingDone = rs.getInt("is_thinking_done") != 0,
                                     isStopped = rs.getInt("is_stopped") != 0,
                                     error = error,
+                                    pubmedGrounding = pubmedGrounding,
                                 ),
                             )
                         }
@@ -268,7 +307,7 @@ object AiraDatabase {
 
                 val conversations = mutableListOf<Conversation>()
                 conn.prepareStatement(
-                    "SELECT id, title, updated_at_ms, compaction_json, context_tokens FROM conversations ORDER BY updated_at_ms DESC",
+                    "SELECT id, title, updated_at_ms, compaction_json, context_tokens, pubmed_enabled FROM conversations ORDER BY updated_at_ms DESC",
                 ).use { ps ->
                     ps.executeQuery().use { rs ->
                         while (rs.next()) {
@@ -280,6 +319,7 @@ object AiraDatabase {
                                 }.getOrNull()
                             }
                             val contextTokens = rs.getInt("context_tokens").let { if (rs.wasNull()) null else it }
+                            val pubmedEnabled = rs.getInt("pubmed_enabled") != 0
                             conversations.add(
                                 Conversation(
                                     id = convId,
@@ -288,6 +328,7 @@ object AiraDatabase {
                                     updatedAtMs = rs.getLong("updated_at_ms"),
                                     compaction = compaction,
                                     contextTokens = contextTokens,
+                                    pubmedEnabled = pubmedEnabled,
                                 ),
                             )
                         }
@@ -328,13 +369,14 @@ object AiraDatabase {
                 try {
                     conn.prepareStatement(
                         """
-                        INSERT INTO conversations(id, title, updated_at_ms, compaction_json, context_tokens)
-                        VALUES (?, ?, ?, ?, ?)
+                        INSERT INTO conversations(id, title, updated_at_ms, compaction_json, context_tokens, pubmed_enabled)
+                        VALUES (?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             title = excluded.title,
                             updated_at_ms = excluded.updated_at_ms,
                             compaction_json = excluded.compaction_json,
-                            context_tokens = excluded.context_tokens
+                            context_tokens = excluded.context_tokens,
+                            pubmed_enabled = excluded.pubmed_enabled
                         """.trimIndent(),
                     ).use { ps ->
                         ps.setString(1, conversation.id)
@@ -353,6 +395,7 @@ object AiraDatabase {
                         } else {
                             ps.setNull(5, Types.INTEGER)
                         }
+                        ps.setInt(6, if (conversation.pubmedEnabled) 1 else 0)
                         ps.executeUpdate()
                     }
 
@@ -370,8 +413,8 @@ object AiraDatabase {
                         """
                         INSERT INTO messages(
                             id, conversation_id, seq, role, content, reasoning,
-                            is_thinking_done, is_stopped, error_json, timestamp_ms
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            is_thinking_done, is_stopped, error_json, pubmed_json, timestamp_ms
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                     ).use { msgPs ->
                         conn.prepareStatement(
@@ -396,7 +439,16 @@ object AiraDatabase {
                                 } else {
                                     msgPs.setNull(9, Types.VARCHAR)
                                 }
-                                msgPs.setLong(10, msg.timestampMs)
+                                if (msg.pubmedGrounding != null) {
+                                    // Persist compact citation metadata only (drop abstract bodies)
+                                    val compact = msg.pubmedGrounding.copy(
+                                        articles = msg.pubmedGrounding.articles.map { it.copy(abstractText = "") },
+                                    )
+                                    msgPs.setString(10, json.encodeToString(PubMedGrounding.serializer(), compact))
+                                } else {
+                                    msgPs.setNull(10, Types.VARCHAR)
+                                }
+                                msgPs.setLong(11, msg.timestampMs)
                                 msgPs.addBatch()
 
                                 msg.attachments.forEach { att ->

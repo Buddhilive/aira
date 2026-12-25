@@ -66,6 +66,58 @@ enum class HfTokenValidationStatus {
     ERROR,
 }
 
+enum class PubMedKeyValidationStatus {
+    IDLE,
+    VALIDATING,
+    VALID,
+    INVALID,
+    ERROR,
+}
+
+sealed interface PubMedKeyValidationResult {
+    data class Valid(val message: String) : PubMedKeyValidationResult
+    data class Invalid(val message: String) : PubMedKeyValidationResult
+    data class Error(val message: String) : PubMedKeyValidationResult
+}
+
+@Serializable
+data class PubMedArticle(
+    val index: Int,
+    val pmid: String,
+    val title: String,
+    val authors: String = "",
+    val journal: String = "",
+    val year: String = "",
+    val abstractText: String = "",
+) {
+    val url: String
+        get() = "https://pubmed.ncbi.nlm.nih.gov/$pmid/"
+}
+
+@Serializable
+data class PubMedGrounding(
+    val query: String = "",
+    val articles: List<PubMedArticle> = emptyList(),
+    val fallbackNotice: String? = null,
+)
+
+sealed interface PubMedSearchResult {
+    data class Success(
+        val query: String,
+        val articles: List<PubMedArticle>,
+    ) : PubMedSearchResult
+
+    data class NoResults(
+        val query: String,
+        val message: String,
+    ) : PubMedSearchResult
+
+    data class Error(
+        val query: String,
+        val message: String,
+    ) : PubMedSearchResult
+}
+
 enum class ModelDownloadErrorKind {
     INVALID_TOKEN,
     GATED_ACCESS_DENIED,
@@ -188,6 +240,7 @@ data class ChatMessage(
     val isThinkingDone: Boolean = false,
     val isStopped: Boolean = false,
     val error: ChatError? = null,
+    val pubmedGrounding: PubMedGrounding? = null,
 )
 
 @Serializable
@@ -240,12 +293,14 @@ data class Conversation(
     val updatedAtMs: Long,
     val compaction: ContextCompactionState? = null,
     val contextTokens: Int? = null,
+    val pubmedEnabled: Boolean = false,
 )
 
 @Serializable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hfToken: String = "",
+    val pubmedApiKey: String = "",
     val medGemmaDownloaded: Boolean = false,
     val thinkingEnabled: Boolean = true,
     val mtpEnabled: Boolean = false,
@@ -288,6 +343,8 @@ data class GenerationRequest(
     val systemPrompt: String,
     val contextLengthTokens: Int,
     val compaction: ContextCompactionState? = null,
+    val groundedUserPromptOverride: String? = null,
+    val forceRebuildConversation: Boolean = false,
 )
 
 data class EngineInitResult(
@@ -302,6 +359,14 @@ const val MEDGEMMA_MODEL_REPO = "litert-community/medgemma-2-e4b-it-litert-lm"
 const val MEDGEMMA_MODEL_DIR_NAME = "medgemma-2-e4b-it.litertlm"
 const val MEDGEMMA_MODEL_URL = "https://huggingface.co/$MEDGEMMA_MODEL_REPO"
 const val MEDGEMMA_MODEL_SIZE_LABEL = "~4.7 GB (LiteRT-LM)"
+
+const val PUBMED_MAX_RESULTS = 5
+const val PUBMED_MAX_ABSTRACT_CHARS = 1200
+const val NCBI_ACCOUNT_SETTINGS_URL = "https://account.ncbi.nlm.nih.gov/settings/"
+const val PUBMED_QUERY_SYSTEM_PROMPT =
+    "Convert the user's medical question and recent conversation context into a concise PubMed ESearch query. " +
+        "Output ONLY the raw PubMed search query using key medical terms, boolean operators (AND/OR), and optional quotes. " +
+        "Do NOT include explanations, markdown, bullet points, or trailing punctuation. Keep it under 12 words."
 
 const val DEFAULT_CONTEXT_LENGTH_TOKENS = 8192
 const val COMPACTION_TRIGGER_THRESHOLD = 0.75f
