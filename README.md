@@ -21,105 +21,97 @@ I built this project to honor my mom. By naming it AIRA, I want to make sure her
 
 ## 🛠️ Tech Stack
 
-### Frontend
-- **Framework:** [Next.js 16](https://nextjs.org/) (App Router, React 19)
-- **AI Integration:** [Vercel AI SDK](https://sdk.vercel.ai/docs) (`ai` and `@ai-sdk/react`)
-- **Styling:** [Tailwind CSS 4](https://tailwindcss.com/)
-- **UI Components:** [Radix UI](https://www.radix-ui.com/), [Lucide React](https://lucide.dev/), and custom [ai-elements](https://github.com/your-repo/ai-elements).
-- **Animations:** [Motion](https://motion.dev/)
-
-### Backend
-- **Framework:** [FastAPI](https://fastapi.tiangolo.com/) (Python 3.12+)
-- **Vector Database:** [ChromaDB](https://www.trychroma.com/)
-- **ORM:** [SQLAlchemy](https://www.sqlalchemy.org/) with [aiosqlite](https://github.com/omnilib/aiosqlite)
-- **Task Management:** Custom async task manager with SSE streaming for background operations.
-
-### AI Engine (Local)
-- **Inference Server:** [LM Studio](https://lmstudio.ai/) (Expected at `http://localhost:1234/v1`)
-- **Reasoning Model:** `medgemma-1.5-4b-it` (MedGemma-2 based)
-- **Embedding Model:** `Qwen3-Embedding-Medical-0.6B-GGUF` (using `Instruct:` prefix for queries)
+- **Language:** [Kotlin](https://kotlinlang.org/) `2.4.20` (Kotlin Multiplatform)
+- **UI Framework:** [Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/) `1.13.0` with Material 3
+- **Concurrency:** `kotlinx-coroutines-swing` `1.10.2`
+- **Build System:** [Gradle](https://gradle.org/) `8.14.9` (with Gradle Wrapper & Version Catalog)
+- **Target Platforms:** Desktop — Windows, Linux, macOS (`jvm("desktop")`) with shared code in `commonMain`
 
 ## 📂 Project Structure
 
 ```text
 aira/
-├── app/                  # Next.js App Router (Frontend)
-│   ├── (private)/        # Protected routes (Chat, Evidence, Dashboard)
-│   └── api/              # Next.js API Routes (Proxies & AI logic)
-├── backend/              # FastAPI Application (Logic & Database)
-│   ├── api/              # REST Endpoints (Chroma management)
-│   ├── db/               # Database models (SQLite for task/web data)
-│   ├── services/         # Core logic (ChromaManager, TaskManager)
-│   └── main.py           # FastAPI entrypoint
-├── components/           # React Components
-│   ├── ai-elements/      # Specialized AI UI components (Reasoning, Sources)
-│   └── ui/               # Base UI components (shadcn/ui)
-├── lib/                  # Shared utilities and TypeScript types
-├── notebooks/            # Offline RAG Pipeline (PubMed fetching & embedding)
-└── public/               # Static assets
+├── composeApp/
+│   ├── build.gradle.kts        # KMP target, dependencies & native desktop packaging
+│   └── src/
+│       ├── commonMain/kotlin/com/buddhilive/aira/
+│       │   ├── App.kt          # Shared Material 3 starter UI
+│       │   ├── Platform.kt     # expect fun getPlatform()
+│       │   └── ui/theme/
+│       │       └── Theme.kt    # Light & Dark Material 3 color schemes
+│       ├── desktopMain/kotlin/com/buddhilive/aira/
+│       │   ├── main.kt         # Desktop window entry point
+│       │   └── Platform.jvm.kt # actual fun getPlatform() for JVM desktop
+│       └── commonTest/kotlin/com/buddhilive/aira/
+│           └── AppTest.kt      # Shared unit tests
+├── gradle/
+│   ├── libs.versions.toml      # Centralized dependency & plugin versions
+│   └── wrapper/                # Gradle Wrapper configuration & JAR
+├── build.gradle.kts            # Root Gradle plugins
+├── settings.gradle.kts         # Project & module configuration
+├── gradle.properties           # Gradle & Kotlin build properties
+├── gradlew                     # Gradle Wrapper (macOS/Linux)
+└── gradlew.bat                 # Gradle Wrapper (Windows)
 ```
 
 ## 🏁 Getting Started
 
 ### Prerequisites
 
-1.  **Node.js** (v20+) and **pnpm**
-2.  **Python** (v3.12+) and **uv** (recommended for backend management)
-3.  **LM Studio** running both the LLM and Embedding models at `http://localhost:1234/v1`
+- **JDK 17 or later** (required for Compose Desktop and `jpackage` native packaging)
+- **Git**
+
+*(No global Gradle or Kotlin installation is required — the included Gradle Wrapper downloads them automatically.)*
+
+#### Optional Tools
+- **IntelliJ IDEA** or **Android Studio** (for Compose previews, debugging, and Hot Reload)
+- **JDK 21** (recommended newer LTS runtime)
+- **WiX Toolset v3.11+** (Windows only, needed for building `.msi`/`.exe` installers if not auto-downloaded)
 
 ### Installation
 
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/your-repo/aira.git
-    cd aira
-    ```
-
-2.  **Install dependencies:**
-    ```bash
-    # Install frontend and root dependencies
-    pnpm install
-
-    # Install backend dependencies
-    cd backend
-    uv sync
-    cd ..
-    ```
+```bash
+git clone https://github.com/your-repo/aira.git
+cd aira
+```
 
 ### Running the Application
 
-Start both the frontend and backend concurrently:
-
-```bash
-pnpm dev
+**Windows (PowerShell / CMD):**
+```powershell
+.\gradlew.bat :composeApp:run
 ```
 
-- **Frontend:** [http://localhost:3131](http://localhost:3131)
-- **Backend API:** [http://localhost:8888](http://localhost:8888)
-- **API Docs:** [http://localhost:8888/docs](http://localhost:8888/docs)
+**macOS / Linux:**
+```bash
+./gradlew :composeApp:run
+```
 
-## 📡 API Documentation (Backend)
+### Testing & Building
 
-The backend provides management endpoints for the vector database and background tasks.
+```powershell
+# Run shared unit tests on desktop JVM
+.\gradlew.bat :composeApp:desktopTest
 
-### ChromaDB Management
-- `POST /api/chroma/upload`: Upload a `.tar.gz` archive and start background import.
-- `GET /api/chroma/stream/{task_id}`: SSE endpoint for real-time import progress.
-- `GET /api/chroma/stats`: Retrieve database statistics (document count, collections, disk size).
-- `POST /api/chroma/search`: Internal endpoint for vector search (used by RAG).
-- `DELETE /api/chroma/data`: Clear all data from the vector database.
+# Compile, test, and build the project
+.\gradlew.bat :composeApp:build
+```
 
-## 🧬 Medical Evidence Pipeline
+*(Replace `.\gradlew.bat` with `./gradlew` on macOS/Linux.)*
 
-The evidence database is generated offline to handle large-scale embedding efficiently.
-1.  Use `notebooks/PubMed_RAG_Pipeline.ipynb` (or the `.py` script) on a GPU-enabled environment (like Google Colab).
-2.  Configure your PubMed query and desired corpus size.
-3.  The pipeline will generate a `chromadb/` directory and package it as a `.tar.gz` archive.
-4.  Download the archive and upload it via the **Evidence** page in the AIRA dashboard.
+## 📦 Packaging Native Distributions
 
-## Pre-populated ChromaDB
+Native desktop installers must be built on their target operating system:
 
-Download pre-populated ChromeDB [here](https://huggingface.co/datasets/buddhilive/pubmed_medical_corpus/resolve/main/pubmed_chromadb_20260308_1803.tar.gz?download=true).
+```powershell
+# Standalone runnable app directory (no WiX required on Windows)
+.\gradlew.bat :composeApp:createDistributable
+
+# Platform-specific installers
+.\gradlew.bat :composeApp:packageMsi   # Windows
+./gradlew :composeApp:packageDmg       # macOS
+./gradlew :composeApp:packageDeb       # Linux
+```
 
 ---
 
