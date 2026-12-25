@@ -49,6 +49,7 @@ compose.desktop {
         jvmArgs("--enable-native-access=ALL-UNNAMED")
 
         nativeDistributions {
+            modules("java.net.http", "java.sql", "jdk.management")
             targetFormats(
                 TargetFormat.Dmg,
                 TargetFormat.Msi,
