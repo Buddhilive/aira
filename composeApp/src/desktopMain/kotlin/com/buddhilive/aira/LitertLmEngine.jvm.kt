@@ -158,6 +158,8 @@ private object LitertLmManager {
         val engineConfig = EngineConfig(
             modelPath = config.modelPath,
             backend = litertBackend,
+            visionBackend = litertBackend,
+            audioBackend = Backend.CPU(),
             maxNumTokens = config.contextLengthTokens,
             maxNumImages = MAX_IMAGES_PER_MESSAGE,
             cacheDir = cacheDirPath(),
