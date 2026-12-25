@@ -248,6 +248,7 @@ data class EngineInitResult(
     val success: Boolean,
     val activeBackend: InferenceBackend? = null,
     val usedFallback: Boolean = false,
+    val mtpUnsupportedFallback: Boolean = false,
     val errorMessage: String? = null,
 )
 

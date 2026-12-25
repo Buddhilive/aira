@@ -44,6 +44,67 @@ private object LitertLmManager {
     @Volatile
     var cancelRequested: Boolean = false
 
+    @Volatile
+    var windowsDxcLoaded: Boolean = false
+
+    fun ensureWindowsDxcLibrariesLoaded() {
+        if (windowsDxcLoaded) return
+        val osName = System.getProperty("os.name").orEmpty()
+        if (!osName.contains("win", ignoreCase = true)) {
+            windowsDxcLoaded = true
+            return
+        }
+
+        val archFolder = when (System.getProperty("os.arch").orEmpty().lowercase()) {
+            "aarch64", "arm64" -> "arm64"
+            "x86", "i386", "i686" -> "x86"
+            else -> "x64"
+        }
+
+        val candidateDirs = buildList {
+            System.getProperty("aira.dxc.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("DXC_DIR")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getProperty("compose.application.resources.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getProperty("user.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getProperty("java.home")?.takeIf { it.isNotBlank() }?.let { add(File(it, "bin")) }
+
+            // Windows 10/11 SDK (latest installed version first)
+            val programFilesX86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
+            val kitsBin = File(programFilesX86, "Windows Kits\\10\\bin")
+            if (kitsBin.isDirectory) {
+                kitsBin.listFiles()
+                    ?.filter { it.isDirectory && it.name.startsWith("10.") }
+                    ?.sortedByDescending { it.name }
+                    ?.forEach { versionDir ->
+                        add(File(versionDir, archFolder))
+                    }
+            }
+
+            System.getenv("PATH")
+                ?.split(File.pathSeparatorChar)
+                ?.filter { it.isNotBlank() }
+                ?.forEach { add(File(it)) }
+        }
+
+        for (dir in candidateDirs) {
+            val dxcompiler = File(dir, "dxcompiler.dll")
+            if (!dxcompiler.isFile) continue
+            val dxil = File(dir, "dxil.dll")
+            val loaded = runCatching {
+                if (dxil.isFile) {
+                    System.load(dxil.absolutePath)
+                }
+                System.load(dxcompiler.absolutePath)
+                true
+            }.getOrDefault(false)
+            if (loaded) {
+                windowsDxcLoaded = true
+                return
+            }
+        }
+        windowsDxcLoaded = true
+    }
+
     fun cacheDirPath(): String {
         val home = System.getProperty("user.home") ?: "."
         val dir = File(File(home, ".aira"), "litert-cache")
@@ -68,13 +129,31 @@ private object LitertLmManager {
         activeBackend = null
     }
 
-    fun tryInit(config: InferenceConfigSnapshot, backend: InferenceBackend): Engine {
+    data class InitAttempt(
+        val engine: Engine,
+        val mtpFallbackUsed: Boolean,
+    )
+
+    fun isMtpNotSupportedError(t: Throwable): Boolean {
+        val msg = t.message.orEmpty()
+        return msg.contains("tf_lite_mtp_drafter", ignoreCase = true) ||
+            msg.contains("mtp_drafter", ignoreCase = true)
+    }
+
+    fun tryInitRaw(
+        config: InferenceConfigSnapshot,
+        backend: InferenceBackend,
+        mtpEnabled: Boolean,
+    ): Engine {
+        if (backend == InferenceBackend.GPU) {
+            ensureWindowsDxcLibrariesLoaded()
+        }
         val litertBackend = when (backend) {
             InferenceBackend.GPU -> Backend.GPU()
             InferenceBackend.CPU, InferenceBackend.AUTO -> Backend.CPU()
         }
         val speculativeConfig = SpeculativeDecodingConfig(
-            mode = if (config.mtpEnabled) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF,
+            mode = if (mtpEnabled) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF,
         )
         val engineConfig = EngineConfig(
             modelPath = config.modelPath,
@@ -91,6 +170,24 @@ private object LitertLmManager {
         } catch (t: Throwable) {
             runCatching { newEngine.close() }
             throw t
+        }
+    }
+
+    fun tryInit(config: InferenceConfigSnapshot, backend: InferenceBackend): InitAttempt {
+        return try {
+            InitAttempt(
+                engine = tryInitRaw(config, backend, config.mtpEnabled),
+                mtpFallbackUsed = false,
+            )
+        } catch (t: Throwable) {
+            if (config.mtpEnabled && isMtpNotSupportedError(t)) {
+                InitAttempt(
+                    engine = tryInitRaw(config, backend, mtpEnabled = false),
+                    mtpFallbackUsed = true,
+                )
+            } else {
+                throw t
+            }
         }
     }
 
@@ -177,14 +274,15 @@ actual suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): E
             when (config.backend) {
                 InferenceBackend.AUTO -> {
                     val gpuError = try {
-                        val eng = LitertLmManager.tryInit(config, InferenceBackend.GPU)
-                        LitertLmManager.engine = eng
+                        val attempt = LitertLmManager.tryInit(config, InferenceBackend.GPU)
+                        LitertLmManager.engine = attempt.engine
                         LitertLmManager.activeConfig = config
                         LitertLmManager.activeBackend = InferenceBackend.GPU
                         return@withContext EngineInitResult(
                             success = true,
                             activeBackend = InferenceBackend.GPU,
                             usedFallback = false,
+                            mtpUnsupportedFallback = attempt.mtpFallbackUsed,
                         )
                     } catch (t: Throwable) {
                         t
@@ -192,14 +290,15 @@ actual suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): E
 
                     // Fall back to CPU automatically
                     try {
-                        val eng = LitertLmManager.tryInit(config, InferenceBackend.CPU)
-                        LitertLmManager.engine = eng
+                        val attempt = LitertLmManager.tryInit(config, InferenceBackend.CPU)
+                        LitertLmManager.engine = attempt.engine
                         LitertLmManager.activeConfig = config
                         LitertLmManager.activeBackend = InferenceBackend.CPU
                         EngineInitResult(
                             success = true,
                             activeBackend = InferenceBackend.CPU,
                             usedFallback = true,
+                            mtpUnsupportedFallback = attempt.mtpFallbackUsed,
                             errorMessage = gpuError.message,
                         )
                     } catch (cpuError: Throwable) {
@@ -212,13 +311,14 @@ actual suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): E
 
                 InferenceBackend.GPU -> {
                     try {
-                        val eng = LitertLmManager.tryInit(config, InferenceBackend.GPU)
-                        LitertLmManager.engine = eng
+                        val attempt = LitertLmManager.tryInit(config, InferenceBackend.GPU)
+                        LitertLmManager.engine = attempt.engine
                         LitertLmManager.activeConfig = config
                         LitertLmManager.activeBackend = InferenceBackend.GPU
                         EngineInitResult(
                             success = true,
                             activeBackend = InferenceBackend.GPU,
+                            mtpUnsupportedFallback = attempt.mtpFallbackUsed,
                         )
                     } catch (t: Throwable) {
                         EngineInitResult(
@@ -230,13 +330,14 @@ actual suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): E
 
                 InferenceBackend.CPU -> {
                     try {
-                        val eng = LitertLmManager.tryInit(config, InferenceBackend.CPU)
-                        LitertLmManager.engine = eng
+                        val attempt = LitertLmManager.tryInit(config, InferenceBackend.CPU)
+                        LitertLmManager.engine = attempt.engine
                         LitertLmManager.activeConfig = config
                         LitertLmManager.activeBackend = InferenceBackend.CPU
                         EngineInitResult(
                             success = true,
                             activeBackend = InferenceBackend.CPU,
+                            mtpUnsupportedFallback = attempt.mtpFallbackUsed,
                         )
                     } catch (t: Throwable) {
                         EngineInitResult(

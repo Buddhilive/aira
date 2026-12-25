@@ -239,11 +239,17 @@ class ChatStateHolder(
                     engineStatus = EngineStatus.READY
                     activeEngineBackend = result.activeBackend
                     usedCpuFallback = result.usedFallback
-                    engineErrorMessage = if (result.usedFallback) {
-                        "GPU unavailable — running on CPU."
-                    } else {
-                        null
+                    if (result.mtpUnsupportedFallback && settings.mtpEnabled) {
+                        settings = settings.copy(mtpEnabled = false)
+                        persistSettings()
                     }
+                    val notices = buildList {
+                        if (result.usedFallback) add("GPU unavailable — running on CPU.")
+                        if (result.mtpUnsupportedFallback) {
+                            add("MTP drafter not found in this model — disabled automatically.")
+                        }
+                    }
+                    engineErrorMessage = notices.joinToString(" ").ifBlank { null }
                 } else {
                     engineStatus = EngineStatus.ERROR
                     activeEngineBackend = null

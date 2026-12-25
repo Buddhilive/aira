@@ -46,6 +46,7 @@ compose.desktop {
     application {
         javaHome = jdk25Launcher.get().metadata.installationPath.asFile.absolutePath
         mainClass = "com.buddhilive.aira.MainKt"
+        jvmArgs("--enable-native-access=ALL-UNNAMED")
 
         nativeDistributions {
             targetFormats(

@@ -255,7 +255,7 @@ fun SettingsDialog(
                                         Text(
                                             text = engineErrorMessage,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (usedCpuFallback) {
+                                            color = if (engineStatus == EngineStatus.READY) {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             } else {
                                                 MaterialTheme.colorScheme.error
@@ -280,14 +280,6 @@ fun SettingsDialog(
                             subtitle = "Stream step-by-step reasoning in a collapsible panel above the response (applies to next message).",
                             checked = settings.thinkingEnabled,
                             onCheckedChange = onThinkingEnabledChange,
-                        )
-
-                        // MTP toggle
-                        SettingToggleRow(
-                            title = "Multi-Token Prediction (MTP)",
-                            subtitle = "Speculative decoding for faster generation on supported bundles. Off by default; reloads engine.",
-                            checked = settings.mtpEnabled,
-                            onCheckedChange = onMtpEnabledChange,
                         )
 
                         // Backend selector
