@@ -10,23 +10,23 @@ import com.buddhilive.aira.model.PromptSuggestion
 object MockData {
     val promptSuggestions: List<PromptSuggestion> = listOf(
         PromptSuggestion(
-            title = "Compare Drug Classes",
+            title = "Compare Therapies",
             subtitle = "SGLT2i vs GLP-1 RA in T2DM with CKD",
             prompt = "Compare SGLT2 inhibitors and GLP-1 receptor agonists for patients with Type 2 diabetes and chronic kidney disease.",
         ),
         PromptSuggestion(
-            title = "Interpret Lab Panel",
+            title = "Lab Interpretation",
             subtitle = "Microcytic anemia differential workup",
             prompt = "Walk through a structured differential diagnosis for microcytic anemia with low ferritin and elevated RDW.",
         ),
         PromptSuggestion(
-            title = "Trial Design Checklist",
-            subtitle = "Power calculation & endpoints in Python",
-            prompt = "Show a sample size calculation in Python for a two-arm randomized controlled trial and list the key CONSORT items.",
+            title = "PubMed Evidence Review",
+            subtitle = "Toggle PubMed for cited guideline abstracts",
+            prompt = "Review recent PubMed evidence on first-line pharmacotherapy for heart failure with preserved ejection fraction (HFpEF).",
         ),
         PromptSuggestion(
-            title = "Summarize Sepsis Guidelines",
-            subtitle = "1-hour bundle & vasopressor targets",
+            title = "Sepsis 1-Hour Bundle",
+            subtitle = "Resuscitation targets & vasopressor escalation",
             prompt = "Summarize the Surviving Sepsis Campaign 1-hour bundle and initial hemodynamic resuscitation targets.",
         ),
     )

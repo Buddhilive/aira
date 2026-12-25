@@ -467,7 +467,7 @@ private fun EmptyChatState(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Ask clinical questions, compare therapies, or draft biostatistics snippets.",
+            text = "Ask clinical questions, verify with PubMed, or attach medical images and audio.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
