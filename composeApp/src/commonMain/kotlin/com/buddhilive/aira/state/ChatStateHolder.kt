@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.buddhilive.aira.cancelActiveCompaction
 import com.buddhilive.aira.cancelActiveInference
 import com.buddhilive.aira.closeInferenceEngine
 import com.buddhilive.aira.copyAttachmentsToConversation
@@ -19,9 +20,15 @@ import com.buddhilive.aira.initializeInferenceEngine
 import com.buddhilive.aira.inspectLocalModel
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
+import com.buddhilive.aira.model.COMPACTION_CHUNK_BUDGET_RATIO
+import com.buddhilive.aira.model.COMPACTION_SYSTEM_PROMPT
+import com.buddhilive.aira.model.COMPACTION_TRIGGER_THRESHOLD
 import com.buddhilive.aira.model.ChatError
 import com.buddhilive.aira.model.ChatErrorKind
 import com.buddhilive.aira.model.ChatMessage
+import com.buddhilive.aira.model.CompactionError
+import com.buddhilive.aira.model.ContextCompactionState
+import com.buddhilive.aira.model.ContextUsageSnapshot
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.EngineStatus
 import com.buddhilive.aira.model.GenerationRequest
@@ -37,8 +44,14 @@ import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.ModelFileMetadata
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.TokenValidationResult
+import com.buddhilive.aira.model.buildCompactionChunks
+import com.buddhilive.aira.model.buildCompactionPrompt
+import com.buddhilive.aira.model.estimateConversationContextTokens
+import com.buddhilive.aira.model.estimateTextTokens
+import com.buddhilive.aira.model.messagesAfterCutoff
 import com.buddhilive.aira.pickAttachments
 import com.buddhilive.aira.streamInference
+import com.buddhilive.aira.summarizeForCompaction
 import com.buddhilive.aira.validateHfTokenAndRepo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +86,15 @@ class ChatStateHolder(
         private set
 
     var streamingMessageId by mutableStateOf<String?>(null)
+        private set
+
+    var isCompacting by mutableStateOf(false)
+        private set
+
+    var compactionProgressText by mutableStateOf<String?>(null)
+        private set
+
+    var compactionError by mutableStateOf<CompactionError?>(null)
         private set
 
     var engineStatus by mutableStateOf(EngineStatus.UNLOADED)
@@ -133,10 +155,12 @@ class ChatStateHolder(
         private set
 
     private var streamingJob: Job? = null
+    private var compactionJob: Job? = null
     private var engineInitJob: Job? = null
     private var validationJob: Job? = null
     private var downloadJob: Job? = null
     private var nextIdCounter = 1L
+    private var compactionDismissedConvId: String? = null
 
     val activeConversation: Conversation?
         get() = conversations.firstOrNull { it.id == activeConversationId }
@@ -146,6 +170,52 @@ class ChatStateHolder(
 
     val isStreaming: Boolean
         get() = streamingMessageId != null
+
+    val contextUsage: ContextUsageSnapshot
+        get() {
+            val conv = activeConversation
+            val limit = settings.contextLengthTokens
+            if (conv == null) {
+                val sysTokens = estimateTextTokens(settings.systemPrompt) + 12
+                return ContextUsageSnapshot(
+                    usedTokens = sysTokens,
+                    limitTokens = limit,
+                    isExact = false,
+                )
+            }
+            val exact = conv.contextTokens
+            return if (exact != null && exact > 0) {
+                ContextUsageSnapshot(
+                    usedTokens = exact,
+                    limitTokens = limit,
+                    isExact = true,
+                )
+            } else {
+                ContextUsageSnapshot(
+                    usedTokens = estimateConversationContextTokens(
+                        systemPrompt = settings.systemPrompt,
+                        compaction = conv.compaction,
+                        messages = conv.messages,
+                    ),
+                    limitTokens = limit,
+                    isExact = false,
+                )
+            }
+        }
+
+    val canCompactNow: Boolean
+        get() {
+            val conv = activeConversation ?: return false
+            if (!isEngineReady || isStreaming || isCompacting) return false
+            val uncompacted = messagesAfterCutoff(conv.messages, conv.compaction?.cutoffMessageId)
+            return uncompacted.any { msg ->
+                if (msg.role == MessageRole.ASSISTANT) msg.error == null && msg.content.isNotBlank()
+                else msg.content.isNotBlank() || msg.attachments.isNotEmpty()
+            }
+        }
+
+    val isComposerInputEnabled: Boolean
+        get() = isModelReady && !isCompacting && compactionError?.isOverLimit != true
 
     val isModelReady: Boolean
         get() = modelDownloadStatus == ModelDownloadStatus.READY && installedModelFilename != null
@@ -250,6 +320,7 @@ class ChatStateHolder(
                         }
                     }
                     engineErrorMessage = notices.joinToString(" ").ifBlank { null }
+                    maybeAutoCompactActiveConversation()
                 } else {
                     engineStatus = EngineStatus.ERROR
                     activeEngineBackend = null
@@ -273,6 +344,7 @@ class ChatStateHolder(
     private fun unloadEngine() {
         engineInitJob?.cancel()
         engineInitJob = null
+        cancelCompaction()
         if (isStreaming) {
             stopStreaming()
         }
@@ -284,6 +356,7 @@ class ChatStateHolder(
     }
 
     fun dispose() {
+        cancelCompaction()
         streamingJob?.cancel()
         engineInitJob?.cancel()
         cancelActiveInference()
@@ -326,7 +399,7 @@ class ChatStateHolder(
     }
 
     fun attachFilesFromPicker() {
-        if (!isModelReady) return
+        if (!isComposerInputEnabled) return
         val result = pickAttachments(pendingAttachments)
         if (result.accepted.isNotEmpty()) {
             pendingAttachments = pendingAttachments + result.accepted
@@ -339,8 +412,11 @@ class ChatStateHolder(
     }
 
     fun startNewChat() {
+        cancelCompaction()
         stopStreaming()
         activeConversationId = null
+        compactionError = null
+        compactionDismissedConvId = null
         inputText = ""
         pendingAttachments = emptyList()
         attachmentErrors = emptyList()
@@ -348,10 +424,14 @@ class ChatStateHolder(
 
     fun selectConversation(id: String) {
         if (activeConversationId == id) return
+        cancelCompaction()
         stopStreaming()
         activeConversationId = id
+        compactionError = null
+        compactionDismissedConvId = null
         pendingAttachments = emptyList()
         attachmentErrors = emptyList()
+        maybeAutoCompactActiveConversation()
     }
 
     fun renameConversation(id: String, newTitle: String) {
@@ -365,28 +445,34 @@ class ChatStateHolder(
 
     fun deleteConversation(id: String) {
         if (activeConversationId == id) {
+            cancelCompaction()
             stopStreaming()
             activeConversationId = null
+            compactionError = null
+            compactionDismissedConvId = null
         }
         conversations = conversations.filterNot { it.id == id }
         AiraStore.deleteConversation(id)
     }
 
     fun clearAllChats() {
+        cancelCompaction()
         stopStreaming()
         conversations = emptyList()
         activeConversationId = null
+        compactionError = null
+        compactionDismissedConvId = null
         AiraStore.clearAll()
     }
 
     fun sendPromptText(prompt: String) {
-        if (!isModelReady) return
+        if (!isComposerInputEnabled) return
         inputText = prompt
         sendCurrentMessage()
     }
 
     fun sendCurrentMessage() {
-        if (!isModelReady || isStreaming) return
+        if (!isComposerInputEnabled || isStreaming) return
         val prompt = inputText.trim()
         val rawAttachments = pendingAttachments
         if (prompt.isEmpty() && rawAttachments.isEmpty()) return
@@ -436,6 +522,7 @@ class ChatStateHolder(
                     conv.copy(
                         messages = conv.messages + userMessage + assistantPlaceholder,
                         updatedAtMs = now,
+                        contextTokens = null,
                     )
                 } else {
                     conv
@@ -458,13 +545,17 @@ class ChatStateHolder(
     }
 
     fun regenerateLastResponse() {
-        if (!isModelReady || isStreaming) return
+        if (!isModelReady || isStreaming || isCompacting) return
         val conv = activeConversation ?: return
         val lastUserIndex = conv.messages.indexOfLast { it.role == MessageRole.USER }
         if (lastUserIndex == -1) return
 
         val lastUserMsg = conv.messages[lastUserIndex]
         val priorHistory = conv.messages.take(lastUserIndex)
+
+        // If the turn being regenerated falls behind the compaction cutoff, revert to the prior snapshot
+        val updatedCompaction = revertCompactionIfAffected(conv.compaction, priorHistory)
+
         val assistantId = generateId("msg")
         val now = currentTimeMillis()
         val assistantPlaceholder = ChatMessage(
@@ -479,11 +570,14 @@ class ChatStateHolder(
                 c.copy(
                     messages = priorHistory + lastUserMsg + assistantPlaceholder,
                     updatedAtMs = now,
+                    compaction = updatedCompaction,
+                    contextTokens = null,
                 )
             } else {
                 c
             }
         }
+        compactionError = null
         persistConversation(conv.id)
 
         launchGeneration(
@@ -491,7 +585,32 @@ class ChatStateHolder(
             assistantMessageId = assistantId,
             history = priorHistory,
             userMessage = lastUserMsg,
+            compaction = updatedCompaction,
         )
+    }
+
+    private fun revertCompactionIfAffected(
+        current: ContextCompactionState?,
+        priorHistory: List<ChatMessage>,
+    ): ContextCompactionState? {
+        if (current == null) return null
+        val cutoffStillInPrior = priorHistory.any { it.id == current.cutoffMessageId }
+        if (cutoffStillInPrior) return current
+
+        val prevSummary = current.previousSummary
+        val prevCutoffId = current.previousCutoffMessageId
+        return if (!prevSummary.isNullOrBlank() && !prevCutoffId.isNullOrBlank() &&
+            priorHistory.any { it.id == prevCutoffId }
+        ) {
+            ContextCompactionState(
+                summary = prevSummary,
+                cutoffMessageId = prevCutoffId,
+                compactedAtMs = current.compactedAtMs,
+                summaryTokens = current.previousSummaryTokens ?: estimateTextTokens(prevSummary),
+            )
+        } else {
+            null
+        }
     }
 
     private fun launchGeneration(
@@ -499,6 +618,7 @@ class ChatStateHolder(
         assistantMessageId: String,
         history: List<ChatMessage>,
         userMessage: ChatMessage,
+        compaction: ContextCompactionState? = conversations.firstOrNull { it.id == conversationId }?.compaction,
     ) {
         if (!isEngineReady) {
             val error = when (engineStatus) {
@@ -541,11 +661,14 @@ class ChatStateHolder(
             thinkingEnabled = settings.thinkingEnabled,
             systemPrompt = settings.systemPrompt,
             contextLengthTokens = settings.contextLengthTokens,
+            compaction = compaction,
         )
 
         val thoughtBuffer = StringBuilder()
         val textBuffer = StringBuilder()
         var thinkingFinished = false
+        var turnSucceeded = false
+        var reportedTokenCount: Int? = null
 
         streamingJob = scope.launch {
             try {
@@ -558,6 +681,9 @@ class ChatStateHolder(
                             thinkingFinished = true
                         }
                         textBuffer.append(chunk.textDelta)
+                    }
+                    if (chunk.tokenCount != null && chunk.tokenCount > 0) {
+                        reportedTokenCount = chunk.tokenCount
                     }
                     updateAssistantMessage(conversationId, assistantMessageId) { msg ->
                         msg.copy(
@@ -574,6 +700,10 @@ class ChatStateHolder(
                         isThinkingDone = true,
                     )
                 }
+                if (reportedTokenCount != null) {
+                    updateConversationContextTokens(conversationId, reportedTokenCount)
+                }
+                turnSucceeded = true
             } catch (e: CancellationException) {
                 updateAssistantMessage(conversationId, assistantMessageId) { msg ->
                     msg.copy(
@@ -599,7 +729,183 @@ class ChatStateHolder(
                     streamingMessageId = null
                 }
                 persistConversation(conversationId)
+                if (turnSucceeded && activeConversationId == conversationId) {
+                    compactionDismissedConvId = null
+                    maybeAutoCompactActiveConversation()
+                }
             }
+        }
+    }
+
+    private fun updateConversationContextTokens(conversationId: String, tokens: Int?) {
+        conversations = conversations.map { conv ->
+            if (conv.id == conversationId) conv.copy(contextTokens = tokens) else conv
+        }
+    }
+
+    fun compactActiveConversationNow() {
+        val conv = activeConversation ?: return
+        if (!isEngineReady || isStreaming || isCompacting) return
+        compactionDismissedConvId = null
+        startCompaction(conv.id, isAutomatic = false)
+    }
+
+    fun retryCompaction() {
+        val conv = activeConversation ?: return
+        if (!isEngineReady || isStreaming || isCompacting) return
+        compactionError = null
+        compactionDismissedConvId = null
+        startCompaction(conv.id, isAutomatic = false)
+    }
+
+    fun dismissCompactionError() {
+        val err = compactionError ?: return
+        if (err.isOverLimit) return
+        compactionDismissedConvId = activeConversationId
+        compactionError = null
+    }
+
+    fun cancelCompaction() {
+        if (isCompacting || compactionJob?.isActive == true) {
+            cancelActiveCompaction()
+        }
+        compactionJob?.cancel()
+        compactionJob = null
+        isCompacting = false
+        compactionProgressText = null
+    }
+
+    private fun maybeAutoCompactActiveConversation() {
+        val conv = activeConversation ?: return
+        if (!isEngineReady || isStreaming || isCompacting) return
+        if (compactionDismissedConvId == conv.id) return
+        if (conv.messages.isEmpty()) return
+
+        val lastMsg = conv.messages.lastOrNull()
+        if (lastMsg != null && lastMsg.role == MessageRole.ASSISTANT && (lastMsg.error != null || lastMsg.isStopped)) {
+            return
+        }
+
+        val usage = contextUsage
+        if (usage.fraction < COMPACTION_TRIGGER_THRESHOLD) return
+
+        val uncompacted = messagesAfterCutoff(conv.messages, conv.compaction?.cutoffMessageId)
+        val hasUsableMessages = uncompacted.any { msg ->
+            if (msg.role == MessageRole.ASSISTANT) msg.error == null && msg.content.isNotBlank()
+            else msg.content.isNotBlank() || msg.attachments.isNotEmpty()
+        }
+        if (!hasUsableMessages) return
+
+        startCompaction(conv.id, isAutomatic = true)
+    }
+
+    private fun startCompaction(conversationId: String, isAutomatic: Boolean) {
+        val conv = conversations.firstOrNull { it.id == conversationId } ?: return
+        val existingCompaction = conv.compaction
+        val targetMessages = messagesAfterCutoff(conv.messages, existingCompaction?.cutoffMessageId)
+        val chunkBudget = (settings.contextLengthTokens * COMPACTION_CHUNK_BUDGET_RATIO)
+            .toInt()
+            .coerceAtLeast(1024)
+        val chunks = buildCompactionChunks(
+            messages = targetMessages,
+            existingSummary = existingCompaction?.summary,
+            chunkTokenBudget = chunkBudget,
+        )
+        if (chunks.isEmpty()) return
+
+        compactionJob?.cancel()
+        isCompacting = true
+        compactionError = null
+        compactionProgressText = if (chunks.size > 1) {
+            "Compacting conversation context (1/${chunks.size})…"
+        } else {
+            "Compacting conversation context in the background…"
+        }
+
+        compactionJob = scope.launch {
+            var rollingSummary = existingCompaction?.summary
+            var latestSummaryTokens = existingCompaction?.summaryTokens ?: 0
+            try {
+                chunks.forEachIndexed { idx, chunk ->
+                    if (activeConversationId != conversationId) {
+                        throw CancellationException("Switched conversation during compaction.")
+                    }
+                    compactionProgressText = if (chunks.size > 1) {
+                        "Compacting conversation context (${idx + 1}/${chunks.size})…"
+                    } else {
+                        "Compacting conversation context in the background…"
+                    }
+                    val prompt = buildCompactionPrompt(
+                        previousSummary = rollingSummary,
+                        chunk = chunk,
+                    )
+                    val result = summarizeForCompaction(
+                        systemPrompt = COMPACTION_SYSTEM_PROMPT,
+                        prompt = prompt,
+                    )
+                    rollingSummary = result.summary
+                    latestSummaryTokens = result.summaryTokens
+                }
+
+                val finalSummary = rollingSummary?.trim().orEmpty()
+                val cutoffId = chunks.last().last().id
+                if (finalSummary.isBlank()) {
+                    throw IllegalStateException("MedGemma 2 returned an empty summary.")
+                }
+
+                val newCompaction = ContextCompactionState(
+                    summary = finalSummary,
+                    cutoffMessageId = cutoffId,
+                    compactedAtMs = currentTimeMillis(),
+                    summaryTokens = latestSummaryTokens,
+                    previousSummary = existingCompaction?.summary,
+                    previousCutoffMessageId = existingCompaction?.cutoffMessageId,
+                    previousSummaryTokens = existingCompaction?.summaryTokens,
+                )
+
+                conversations = conversations.map { c ->
+                    if (c.id == conversationId) {
+                        c.copy(
+                            compaction = newCompaction,
+                            contextTokens = null,
+                        )
+                    } else {
+                        c
+                    }
+                }
+                persistConversation(conversationId)
+                compactionError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (activeConversationId == conversationId) {
+                    val overLimit = contextUsage.isOverLimit
+                    val prefix = if (isAutomatic) "Auto-compaction failed" else "Compaction failed"
+                    val detail = formatCompactionError(t)
+                    compactionError = CompactionError(
+                        message = "$prefix: $detail",
+                        isOverLimit = overLimit,
+                    )
+                }
+            } finally {
+                if (activeConversationId == conversationId || !isCompacting) {
+                    isCompacting = false
+                    compactionProgressText = null
+                }
+                compactionJob = null
+            }
+        }
+    }
+
+    private fun formatCompactionError(t: Throwable): String {
+        val raw = t.message?.takeIf { it.isNotBlank() } ?: t::class.simpleName ?: "Unknown error"
+        return when {
+            raw.contains("out of memory", ignoreCase = true) ||
+                raw.contains("oom", ignoreCase = true) ->
+                "Insufficient memory to summarize this conversation. Try increasing Context Length in Settings or retrying."
+            raw.contains("not initialized", ignoreCase = true) ->
+                "MedGemma 2 engine is not ready. Wait a moment and retry."
+            else -> raw
         }
     }
 
@@ -704,12 +1010,17 @@ class ChatStateHolder(
     fun updateContextLength(tokens: Int) {
         if (settings.contextLengthTokens == tokens) return
         settings = settings.copy(contextLengthTokens = tokens)
+        // Clear stale native token counts so context percentage recalculates immediately
+        conversations = conversations.map { it.copy(contextTokens = null) }
+        compactionDismissedConvId = null
+        compactionError = null
         persistSettings()
         reloadEngine()
     }
 
     fun updateSystemPrompt(prompt: String) {
         settings = settings.copy(systemPrompt = prompt)
+        conversations = conversations.map { it.copy(contextTokens = null) }
         persistSettings()
     }
 

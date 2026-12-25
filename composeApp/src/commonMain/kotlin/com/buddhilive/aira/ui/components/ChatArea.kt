@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MedicalServices
@@ -268,6 +269,7 @@ fun ChatMessageArea(
     messages: List<ChatMessage>,
     streamingMessageId: String?,
     isModelReady: Boolean,
+    compactionCutoffMessageId: String? = null,
     onSelectPrompt: (String) -> Unit,
     onRegenerate: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -325,9 +327,9 @@ fun ChatMessageArea(
                 items = messages,
                 key = { _, msg -> msg.id },
             ) { index, message ->
-                Box(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(modifier = Modifier.fillMaxWidth().widthIn(max = 820.dp)) {
                         when (message.role) {
@@ -340,6 +342,14 @@ fun ChatMessageArea(
                                 onOpenSettings = onOpenSettings,
                             )
                         }
+                    }
+                    if (compactionCutoffMessageId != null && message.id == compactionCutoffMessageId) {
+                        ContextCompactedDivider(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 820.dp)
+                                .padding(top = 20.dp),
+                        )
                     }
                 }
             }
@@ -377,6 +387,46 @@ fun ChatMessageArea(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ContextCompactedDivider(
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Compress,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = "Context compacted",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
+        )
     }
 }
 

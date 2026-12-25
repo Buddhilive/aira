@@ -12,6 +12,7 @@ import com.buddhilive.aira.model.LocalModelState
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.StreamChunk
+import com.buddhilive.aira.model.SummarizationResult
 import com.buddhilive.aira.model.TokenValidationResult
 import kotlinx.coroutines.flow.Flow
 
@@ -74,6 +75,13 @@ expect fun deleteInstalledModel(filename: String): Boolean
 expect suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): EngineInitResult
 
 expect fun streamInference(request: GenerationRequest): Flow<StreamChunk>
+
+expect suspend fun summarizeForCompaction(
+    systemPrompt: String,
+    prompt: String,
+): SummarizationResult
+
+expect fun cancelActiveCompaction()
 
 expect fun cancelActiveInference()
 

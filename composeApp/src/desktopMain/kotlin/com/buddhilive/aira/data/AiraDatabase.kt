@@ -5,6 +5,7 @@ import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.AttachmentKind
 import com.buddhilive.aira.model.ChatError
 import com.buddhilive.aira.model.ChatMessage
+import com.buddhilive.aira.model.ContextCompactionState
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.PersistedAppState
@@ -61,7 +62,9 @@ object AiraDatabase {
                         CREATE TABLE IF NOT EXISTS conversations (
                             id TEXT PRIMARY KEY,
                             title TEXT NOT NULL,
-                            updated_at_ms INTEGER NOT NULL
+                            updated_at_ms INTEGER NOT NULL,
+                            compaction_json TEXT,
+                            context_tokens INTEGER
                         )
                         """.trimIndent(),
                     )
@@ -105,9 +108,31 @@ object AiraDatabase {
                     st.execute("CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(message_id)")
                 }
 
+                ensureConversationCompactionColumns(conn)
                 migrateLegacySettingsIfNeeded(conn)
             }
             initialized = true
+        }
+    }
+
+    private fun ensureConversationCompactionColumns(conn: Connection) {
+        val existingColumns = mutableSetOf<String>()
+        conn.createStatement().use { st ->
+            st.executeQuery("PRAGMA table_info(conversations)").use { rs ->
+                while (rs.next()) {
+                    existingColumns += rs.getString("name").lowercase()
+                }
+            }
+        }
+        if ("compaction_json" !in existingColumns) {
+            conn.createStatement().use { st ->
+                st.execute("ALTER TABLE conversations ADD COLUMN compaction_json TEXT")
+            }
+        }
+        if ("context_tokens" !in existingColumns) {
+            conn.createStatement().use { st ->
+                st.execute("ALTER TABLE conversations ADD COLUMN context_tokens INTEGER")
+            }
         }
     }
 
@@ -243,17 +268,26 @@ object AiraDatabase {
 
                 val conversations = mutableListOf<Conversation>()
                 conn.prepareStatement(
-                    "SELECT id, title, updated_at_ms FROM conversations ORDER BY updated_at_ms DESC",
+                    "SELECT id, title, updated_at_ms, compaction_json, context_tokens FROM conversations ORDER BY updated_at_ms DESC",
                 ).use { ps ->
                     ps.executeQuery().use { rs ->
                         while (rs.next()) {
                             val convId = rs.getString("id")
+                            val compactionJson = rs.getString("compaction_json")
+                            val compaction = compactionJson?.let { raw ->
+                                runCatching {
+                                    json.decodeFromString(ContextCompactionState.serializer(), raw)
+                                }.getOrNull()
+                            }
+                            val contextTokens = rs.getInt("context_tokens").let { if (rs.wasNull()) null else it }
                             conversations.add(
                                 Conversation(
                                     id = convId,
                                     title = rs.getString("title"),
                                     messages = messagesByConv[convId].orEmpty(),
                                     updatedAtMs = rs.getLong("updated_at_ms"),
+                                    compaction = compaction,
+                                    contextTokens = contextTokens,
                                 ),
                             )
                         }
@@ -294,15 +328,31 @@ object AiraDatabase {
                 try {
                     conn.prepareStatement(
                         """
-                        INSERT INTO conversations(id, title, updated_at_ms) VALUES (?, ?, ?)
+                        INSERT INTO conversations(id, title, updated_at_ms, compaction_json, context_tokens)
+                        VALUES (?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             title = excluded.title,
-                            updated_at_ms = excluded.updated_at_ms
+                            updated_at_ms = excluded.updated_at_ms,
+                            compaction_json = excluded.compaction_json,
+                            context_tokens = excluded.context_tokens
                         """.trimIndent(),
                     ).use { ps ->
                         ps.setString(1, conversation.id)
                         ps.setString(2, conversation.title)
                         ps.setLong(3, conversation.updatedAtMs)
+                        if (conversation.compaction != null) {
+                            ps.setString(
+                                4,
+                                json.encodeToString(ContextCompactionState.serializer(), conversation.compaction),
+                            )
+                        } else {
+                            ps.setNull(4, Types.VARCHAR)
+                        }
+                        if (conversation.contextTokens != null) {
+                            ps.setInt(5, conversation.contextTokens)
+                        } else {
+                            ps.setNull(5, Types.INTEGER)
+                        }
                         ps.executeUpdate()
                     }
 

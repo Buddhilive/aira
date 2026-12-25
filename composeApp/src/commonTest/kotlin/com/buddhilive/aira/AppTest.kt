@@ -1,12 +1,24 @@
 package com.buddhilive.aira
 
 import com.buddhilive.aira.data.MockData
+import com.buddhilive.aira.model.AttachedFile
+import com.buddhilive.aira.model.AttachmentKind
+import com.buddhilive.aira.model.ChatMessage
+import com.buddhilive.aira.model.ContextCompactionState
 import com.buddhilive.aira.model.ContextLengthOption
+import com.buddhilive.aira.model.ContextUsageSnapshot
 import com.buddhilive.aira.model.DownloadProgressSnapshot
+import com.buddhilive.aira.model.MessageRole
+import com.buddhilive.aira.model.buildCompactionChunks
+import com.buddhilive.aira.model.buildCompactionPrompt
+import com.buddhilive.aira.model.estimateConversationContextTokens
+import com.buddhilive.aira.model.estimateTextTokens
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.model.formatDuration
 import com.buddhilive.aira.model.formatEta
 import com.buddhilive.aira.model.formatSpeed
+import com.buddhilive.aira.model.formatTokenCount
+import com.buddhilive.aira.model.messagesAfterCutoff
 import com.buddhilive.aira.ui.components.MarkdownBlock
 import com.buddhilive.aira.ui.components.parseMarkdownBlocks
 import kotlin.test.Test
@@ -106,5 +118,71 @@ class AppTest {
         assertEquals(ContextLengthOption.CTX_16K, ContextLengthOption.fromTokens(16384))
         assertEquals(ContextLengthOption.CTX_32K, ContextLengthOption.fromTokens(32768))
         assertEquals(ContextLengthOption.CTX_8K, ContextLengthOption.fromTokens(999))
+    }
+
+    @Test
+    fun contextUsageThresholdsAndFormatting() {
+        val normal = ContextUsageSnapshot(usedTokens = 2048, limitTokens = 8192, isExact = true)
+        assertEquals(25, normal.percent)
+        assertTrue(!normal.isWarning && !normal.isCritical && !normal.isOverLimit)
+
+        val warning = ContextUsageSnapshot(usedTokens = 4500, limitTokens = 8192, isExact = false)
+        assertTrue(warning.isWarning && !warning.isCritical && !warning.isOverLimit)
+
+        val critical = ContextUsageSnapshot(usedTokens = 6200, limitTokens = 8192, isExact = true)
+        assertTrue(critical.isCritical && !critical.isOverLimit)
+
+        val over = ContextUsageSnapshot(usedTokens = 9000, limitTokens = 8192, isExact = false)
+        assertTrue(over.isCritical && over.isOverLimit)
+        assertEquals(1f, over.fraction)
+
+        assertEquals("0", formatTokenCount(0))
+        assertEquals("512", formatTokenCount(512))
+        assertEquals("4,210", formatTokenCount(4210))
+    }
+
+    @Test
+    fun contextCompactionEstimatorSlicesAndChunksSafely() {
+        assertEquals(0, estimateTextTokens(""))
+        assertEquals(1, estimateTextTokens("hi"))
+
+        val m1 = ChatMessage(
+            id = "m1",
+            role = MessageRole.USER,
+            content = "A".repeat(400),
+            timestampMs = 1L,
+            attachments = listOf(AttachedFile(id = "a1", name = "xray.png", kind = AttachmentKind.IMAGE)),
+        )
+        val m2 = ChatMessage(id = "m2", role = MessageRole.ASSISTANT, content = "B".repeat(400), timestampMs = 2L)
+        val m3 = ChatMessage(id = "m3", role = MessageRole.USER, content = "Follow up", timestampMs = 3L)
+        val m4 = ChatMessage(id = "m4", role = MessageRole.ASSISTANT, content = "Answer", timestampMs = 4L)
+        val messages = listOf(m1, m2, m3, m4)
+
+        val afterM2 = messagesAfterCutoff(messages, "m2")
+        assertEquals(listOf("m3", "m4"), afterM2.map { it.id })
+        assertEquals(4, messagesAfterCutoff(messages, "missing").size)
+
+        val compaction = ContextCompactionState(
+            summary = "Short summary",
+            cutoffMessageId = "m2",
+            compactedAtMs = 10L,
+            summaryTokens = 20,
+        )
+        val fullTokens = estimateConversationContextTokens("sys", null, messages)
+        val compactedTokens = estimateConversationContextTokens("sys", compaction, messages)
+        assertTrue(compactedTokens < fullTokens, "Compacted tokens ($compactedTokens) should be less than full ($fullTokens)")
+
+        val chunks = buildCompactionChunks(
+            messages = List(10) { i ->
+                ChatMessage(id = "c$i", role = if (i % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT, content = "X".repeat(1200), timestampMs = i.toLong())
+            },
+            existingSummary = null,
+            chunkTokenBudget = 800,
+        )
+        assertTrue(chunks.size > 1, "Oversized history should split into multiple chunks")
+
+        val prompt = buildCompactionPrompt(previousSummary = "Prior facts.", chunk = listOf(m1))
+        assertTrue(prompt.contains("EXISTING SUMMARY:"))
+        assertTrue(prompt.contains("[Image: xray.png]"))
     }
 }

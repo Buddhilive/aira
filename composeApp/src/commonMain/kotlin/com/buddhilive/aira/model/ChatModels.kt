@@ -191,11 +191,55 @@ data class ChatMessage(
 )
 
 @Serializable
+data class ContextCompactionState(
+    val summary: String,
+    val cutoffMessageId: String,
+    val compactedAtMs: Long,
+    val summaryTokens: Int = 0,
+    val previousSummary: String? = null,
+    val previousCutoffMessageId: String? = null,
+    val previousSummaryTokens: Int? = null,
+)
+
+data class ContextUsageSnapshot(
+    val usedTokens: Int,
+    val limitTokens: Int,
+    val isExact: Boolean,
+) {
+    val fraction: Float
+        get() = if (limitTokens > 0) (usedTokens.toFloat() / limitTokens.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val percent: Int
+        get() = if (limitTokens > 0) ((usedTokens.toLong() * 100L) / limitTokens.toLong()).toInt().coerceAtLeast(0) else 0
+
+    val isWarning: Boolean
+        get() = fraction >= 0.50f && fraction < COMPACTION_TRIGGER_THRESHOLD
+
+    val isCritical: Boolean
+        get() = fraction >= COMPACTION_TRIGGER_THRESHOLD
+
+    val isOverLimit: Boolean
+        get() = usedTokens >= limitTokens
+}
+
+data class CompactionError(
+    val message: String,
+    val isOverLimit: Boolean,
+)
+
+data class SummarizationResult(
+    val summary: String,
+    val summaryTokens: Int,
+)
+
+@Serializable
 data class Conversation(
     val id: String,
     val title: String,
     val messages: List<ChatMessage>,
     val updatedAtMs: Long,
+    val compaction: ContextCompactionState? = null,
+    val contextTokens: Int? = null,
 )
 
 @Serializable
@@ -226,6 +270,7 @@ data class PromptSuggestion(
 data class StreamChunk(
     val thoughtDelta: String = "",
     val textDelta: String = "",
+    val tokenCount: Int? = null,
 )
 
 data class InferenceConfigSnapshot(
@@ -242,6 +287,7 @@ data class GenerationRequest(
     val thinkingEnabled: Boolean,
     val systemPrompt: String,
     val contextLengthTokens: Int,
+    val compaction: ContextCompactionState? = null,
 )
 
 data class EngineInitResult(
@@ -258,6 +304,15 @@ const val MEDGEMMA_MODEL_URL = "https://huggingface.co/$MEDGEMMA_MODEL_REPO"
 const val MEDGEMMA_MODEL_SIZE_LABEL = "~4.7 GB (LiteRT-LM)"
 
 const val DEFAULT_CONTEXT_LENGTH_TOKENS = 8192
+const val COMPACTION_TRIGGER_THRESHOLD = 0.75f
+const val COMPACTION_CHUNK_BUDGET_RATIO = 0.60f
+const val COMPACTION_SYSTEM_PROMPT =
+    "You are summarizing a medical research conversation for context compaction. " +
+        "Produce a concise, factual, well-structured rolling summary that preserves all clinically relevant details: " +
+        "patient demographics/context, symptoms, timelines, medical history, medications/dosages, allergies, " +
+        "lab/imaging findings (including referenced filenames), differential assessments, key answers/conclusions, " +
+        "explicit user preferences or instructions, and open questions or next steps. " +
+        "Do NOT add new medical advice, fabricate facts, or include meta-commentary. Output only the summary."
 const val DEFAULT_AIRA_SYSTEM_PROMPT =
     "You are AIRA, a local medical research assistant powered by MedGemma 2. " +
         "Provide clear, evidence-oriented, well-structured responses for research and educational purposes. " +

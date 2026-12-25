@@ -3,6 +3,7 @@ package com.buddhilive.aira
 import com.buddhilive.aira.inference.ToolRegistry
 import com.buddhilive.aira.model.AttachmentKind
 import com.buddhilive.aira.model.ChatMessage
+import com.buddhilive.aira.model.ContextCompactionState
 import com.buddhilive.aira.model.EngineInitResult
 import com.buddhilive.aira.model.GenerationRequest
 import com.buddhilive.aira.model.InferenceBackend
@@ -10,6 +11,9 @@ import com.buddhilive.aira.model.InferenceConfigSnapshot
 import com.buddhilive.aira.model.MAX_IMAGES_PER_MESSAGE
 import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.StreamChunk
+import com.buddhilive.aira.model.SummarizationResult
+import com.buddhilive.aira.model.estimateTextTokens
+import com.buddhilive.aira.model.messagesAfterCutoff
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -40,9 +44,15 @@ private object LitertLmManager {
     var activeSystemPrompt: String? = null
     var activeHistoryCount: Int = -1
     var activeLastHistoryMessageId: String? = null
+    var activeCompactionCutoffId: String? = null
+
+    var activeCompactionConversation: Conversation? = null
 
     @Volatile
     var cancelRequested: Boolean = false
+
+    @Volatile
+    var compactionCancelRequested: Boolean = false
 
     @Volatile
     var windowsDxcLoaded: Boolean = false
@@ -119,9 +129,16 @@ private object LitertLmManager {
         activeSystemPrompt = null
         activeHistoryCount = -1
         activeLastHistoryMessageId = null
+        activeCompactionCutoffId = null
+    }
+
+    fun closeCompactionConversationLocked() {
+        runCatching { activeCompactionConversation?.close() }
+        activeCompactionConversation = null
     }
 
     fun closeAllLocked() {
+        closeCompactionConversationLocked()
         closeConversationLocked()
         runCatching { engine?.close() }
         engine = null
@@ -224,9 +241,31 @@ private object LitertLmManager {
         return Contents.of(parts)
     }
 
-    fun buildInitialMessages(history: List<ChatMessage>): List<Message> {
+    fun buildInitialMessages(
+        history: List<ChatMessage>,
+        compaction: ContextCompactionState? = null,
+    ): List<Message> {
         val result = mutableListOf<Message>()
-        for (msg in history) {
+        val cutoffValid = compaction != null &&
+            compaction.summary.isNotBlank() &&
+            history.any { it.id == compaction.cutoffMessageId }
+
+        val replayHistory = if (cutoffValid) {
+            result += Message.user(
+                Contents.of(
+                    "[Compacted conversation context — summarized prior medical discussion]\n\n" +
+                        compaction.summary.trim(),
+                ),
+            )
+            result += Message.model(
+                "Understood. I have the summarized context from our earlier conversation and will build on it accurately.",
+            )
+            messagesAfterCutoff(history, compaction.cutoffMessageId)
+        } else {
+            history
+        }
+
+        for (msg in replayHistory) {
             // Skip errored/empty assistant messages and omit old reasoning traces
             if (msg.role == MessageRole.ASSISTANT) {
                 if (msg.error != null || msg.content.isBlank()) continue
@@ -360,11 +399,13 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
             ?: throw IllegalStateException("Inference engine is not initialized.")
 
         val lastHistoryId = request.history.lastOrNull()?.id
+        val compactionCutoffId = request.compaction?.cutoffMessageId
         val canReuse = LitertLmManager.activeConversation != null &&
             LitertLmManager.activeConversationId == request.conversationId &&
             LitertLmManager.activeSystemPrompt == request.systemPrompt &&
             LitertLmManager.activeHistoryCount == request.history.size &&
             LitertLmManager.activeLastHistoryMessageId == lastHistoryId &&
+            LitertLmManager.activeCompactionCutoffId == compactionCutoffId &&
             LitertLmManager.activeConversation?.isAlive == true
 
         if (canReuse) {
@@ -374,7 +415,10 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
             val systemInstruction = request.systemPrompt.trim().takeIf { it.isNotEmpty() }?.let {
                 Contents.of(it)
             }
-            val initialMessages = LitertLmManager.buildInitialMessages(request.history)
+            val initialMessages = LitertLmManager.buildInitialMessages(
+                history = request.history,
+                compaction = request.compaction,
+            )
             val tools = ToolRegistry.getProviders()
             val convConfig = ConversationConfig(
                 systemInstruction = systemInstruction,
@@ -390,6 +434,7 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
             LitertLmManager.activeSystemPrompt = request.systemPrompt
             LitertLmManager.activeHistoryCount = request.history.size
             LitertLmManager.activeLastHistoryMessageId = lastHistoryId
+            LitertLmManager.activeCompactionCutoffId = compactionCutoffId
             newConv
         }
     }
@@ -414,6 +459,12 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
             }
         }
         succeeded = !LitertLmManager.cancelRequested
+        if (succeeded) {
+            val tokenCount = runCatching { conversation.getTokenCount() }.getOrNull()
+            if (tokenCount != null && tokenCount > 0) {
+                emit(StreamChunk(tokenCount = tokenCount))
+            }
+        }
     } finally {
         synchronized(LitertLmManager.lock) {
             if (succeeded) {
@@ -426,6 +477,64 @@ actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow
         }
     }
 }.flowOn(Dispatchers.IO)
+
+actual suspend fun summarizeForCompaction(
+    systemPrompt: String,
+    prompt: String,
+): SummarizationResult = withContext(Dispatchers.IO) {
+    LitertLmManager.compactionCancelRequested = false
+    val tempConv = synchronized(LitertLmManager.lock) {
+        val eng = LitertLmManager.engine
+            ?: throw IllegalStateException("Inference engine is not initialized.")
+        // Close the active chat session so the single local engine has full KV cache available
+        LitertLmManager.closeConversationLocked()
+        LitertLmManager.closeCompactionConversationLocked()
+        val convConfig = ConversationConfig(
+            systemInstruction = systemPrompt.trim().takeIf { it.isNotEmpty() }?.let { Contents.of(it) },
+            initialMessages = emptyList(),
+            tools = emptyList(),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        eng.createConversation(convConfig).also {
+            LitertLmManager.activeCompactionConversation = it
+        }
+    }
+
+    try {
+        if (LitertLmManager.compactionCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Compaction cancelled.")
+        }
+        val response = tempConv.sendMessage(
+            contents = Contents.of(prompt),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        if (LitertLmManager.compactionCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Compaction cancelled.")
+        }
+        val summary = LitertLmManager.extractText(response).trim()
+        if (summary.isBlank()) {
+            throw IllegalStateException("MedGemma 2 returned an empty summary.")
+        }
+        SummarizationResult(
+            summary = summary,
+            summaryTokens = estimateTextTokens(summary),
+        )
+    } finally {
+        synchronized(LitertLmManager.lock) {
+            if (LitertLmManager.activeCompactionConversation === tempConv) {
+                LitertLmManager.closeCompactionConversationLocked()
+            } else {
+                runCatching { tempConv.close() }
+            }
+        }
+    }
+}
+
+actual fun cancelActiveCompaction() {
+    LitertLmManager.compactionCancelRequested = true
+    val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeCompactionConversation }
+    runCatching { conv?.cancelProcess() }
+}
 
 actual fun cancelActiveInference() {
     LitertLmManager.cancelRequested = true
