@@ -4,7 +4,6 @@ import com.buddhilive.aira.model.DownloadProgressSnapshot
 import com.buddhilive.aira.model.LocalModelState
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_DIR_NAME
 import com.buddhilive.aira.model.ModelDownloadError
-import com.buddhilive.aira.model.MEDGEMMA_MODEL_DIR_NAME
 import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.ModelFileMetadata
@@ -50,6 +49,9 @@ private fun litertModelsDirFile(): File {
 }
 
 actual fun getLitertLmModelsDir(): String = litertModelsDirFile().absolutePath
+
+actual fun getInstalledModelPath(filename: String): String =
+    File(litertModelsDirFile(), filename).absolutePath
 
 actual fun inspectLocalModel(): LocalModelState {
     val dir = litertModelsDirFile()

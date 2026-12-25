@@ -56,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.buddhilive.aira.data.MockData
 import com.buddhilive.aira.model.ChatMessage
+import com.buddhilive.aira.model.EngineStatus
+import com.buddhilive.aira.model.InferenceBackend
 import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.PromptSuggestion
@@ -66,6 +68,9 @@ fun ChatTopBar(
     title: String,
     downloadStatus: ModelDownloadStatus,
     downloadProgress: Float,
+    engineStatus: EngineStatus,
+    activeBackend: InferenceBackend?,
+    usedCpuFallback: Boolean,
     showDownloadPill: Boolean,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -75,6 +80,16 @@ fun ChatTopBar(
         downloadStatus == ModelDownloadStatus.CHECKING
 
     val badgeText = when {
+        isModelReady && engineStatus == EngineStatus.LOADING -> "Loading engine…"
+        isModelReady && engineStatus == EngineStatus.READY -> {
+            val backendLabel = when {
+                usedCpuFallback -> "CPU fallback"
+                activeBackend != null -> activeBackend.label
+                else -> "Ready"
+            }
+            "MedGemma · $backendLabel"
+        }
+        isModelReady && engineStatus == EngineStatus.ERROR -> "Engine Error"
         isModelReady -> "MedGemma Ready"
         downloadStatus == ModelDownloadStatus.CHECKING -> "Verifying model…"
         downloadStatus == ModelDownloadStatus.DOWNLOADING && showDownloadPill ->
@@ -85,6 +100,9 @@ fun ChatTopBar(
     }
 
     val dotColor = when {
+        isModelReady && engineStatus == EngineStatus.READY -> MaterialTheme.colorScheme.primary
+        isModelReady && engineStatus == EngineStatus.LOADING -> MaterialTheme.colorScheme.tertiary
+        isModelReady && engineStatus == EngineStatus.ERROR -> MaterialTheme.colorScheme.error
         isModelReady -> MaterialTheme.colorScheme.primary
         isDownloading -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.error
@@ -118,7 +136,7 @@ fun ChatTopBar(
                 },
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(enabled = !isModelReady, onClick = onOpenSettings),
+                    .clickable(onClick = onOpenSettings),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -252,6 +270,7 @@ fun ChatMessageArea(
     isModelReady: Boolean,
     onSelectPrompt: (String) -> Unit,
     onRegenerate: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (messages.isEmpty()) {
@@ -284,7 +303,7 @@ fun ChatMessageArea(
     }
 
     // Auto-scroll on new messages / streaming updates only when user is already near bottom
-    val lastContentLength = messages.lastOrNull()?.content?.length ?: 0
+    val lastContentLength = messages.lastOrNull()?.let { it.content.length + it.reasoning.length } ?: 0
     LaunchedEffect(messages.size, lastContentLength) {
         if (messages.isNotEmpty() && isNearBottom) {
             listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE / 2)
@@ -318,6 +337,7 @@ fun ChatMessageArea(
                                 isStreaming = message.id == streamingMessageId,
                                 showRegenerate = isModelReady && index == latestAssistantIndex && streamingMessageId == null,
                                 onRegenerate = onRegenerate,
+                                onOpenSettings = onOpenSettings,
                             )
                         }
                     }

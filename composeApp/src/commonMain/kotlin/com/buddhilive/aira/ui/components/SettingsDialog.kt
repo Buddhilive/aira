@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
@@ -47,6 +48,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,7 +70,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.buddhilive.aira.Platform
 import com.buddhilive.aira.model.AppSettings
+import com.buddhilive.aira.model.ContextLengthOption
+import com.buddhilive.aira.model.DEFAULT_AIRA_SYSTEM_PROMPT
+import com.buddhilive.aira.model.EngineStatus
 import com.buddhilive.aira.model.HfTokenValidationStatus
+import com.buddhilive.aira.model.InferenceBackend
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_REPO
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_SIZE_LABEL
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_URL
@@ -97,10 +103,20 @@ fun SettingsDialog(
     installedModelSizeBytes: Long,
     partialModelSizeBytes: Long,
     modelsDirPath: String,
+    engineStatus: EngineStatus,
+    activeEngineBackend: InferenceBackend?,
+    usedCpuFallback: Boolean,
+    engineErrorMessage: String?,
     platform: Platform,
     chatCount: Int,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onThinkingEnabledChange: (Boolean) -> Unit,
+    onMtpEnabledChange: (Boolean) -> Unit,
+    onBackendChange: (InferenceBackend) -> Unit,
+    onContextLengthChange: (Int) -> Unit,
+    onSystemPromptChange: (String) -> Unit,
+    onReloadEngine: () -> Unit,
     onHfTokenChange: (String) -> Unit,
     onVerifyHfToken: () -> Unit,
     onStartModelDownload: () -> Unit,
@@ -191,7 +207,182 @@ fun SettingsDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    // 2. HF_TOKEN & MedGemma Model Download
+                    // 2. Model & Inference Settings
+                    SettingsSection(
+                        icon = Icons.Outlined.Psychology,
+                        title = "Model & Inference",
+                    ) {
+                        val isModelInstalled = downloadStatus == ModelDownloadStatus.READY
+
+                        // Engine status bar
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(10.dp),
+                                ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = when {
+                                            !isModelInstalled -> "Engine idle (model not installed)"
+                                            engineStatus == EngineStatus.LOADING -> "Initializing LiteRT-LM engine…"
+                                            engineStatus == EngineStatus.READY -> {
+                                                val b = activeEngineBackend?.label ?: settings.backend.label
+                                                "Engine ready · Backend: $b${if (usedCpuFallback) " (fallback)" else ""}"
+                                            }
+                                            engineStatus == EngineStatus.ERROR -> "Engine failed to initialize"
+                                            else -> "Engine unloaded"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (engineStatus == EngineStatus.ERROR) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    if (!engineErrorMessage.isNullOrBlank()) {
+                                        Text(
+                                            text = engineErrorMessage,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (usedCpuFallback) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                        )
+                                    }
+                                }
+                                if (isModelInstalled) {
+                                    TextButton(
+                                        onClick = onReloadEngine,
+                                        enabled = engineStatus != EngineStatus.LOADING,
+                                    ) {
+                                        Text("Reload")
+                                    }
+                                }
+                            }
+                        }
+
+                        // Thinking & Reasoning toggle
+                        SettingToggleRow(
+                            title = "Thinking and Reasoning",
+                            subtitle = "Stream step-by-step reasoning in a collapsible panel above the response (applies to next message).",
+                            checked = settings.thinkingEnabled,
+                            onCheckedChange = onThinkingEnabledChange,
+                        )
+
+                        // MTP toggle
+                        SettingToggleRow(
+                            title = "Multi-Token Prediction (MTP)",
+                            subtitle = "Speculative decoding for faster generation on supported bundles. Off by default; reloads engine.",
+                            checked = settings.mtpEnabled,
+                            onCheckedChange = onMtpEnabledChange,
+                        )
+
+                        // Backend selector
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Inference Backend",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                InferenceBackend.entries.forEachIndexed { index, backend ->
+                                    SegmentedButton(
+                                        selected = settings.backend == backend,
+                                        onClick = { onBackendChange(backend) },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = InferenceBackend.entries.size,
+                                        ),
+                                    ) {
+                                        Text(backend.label)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Auto tries GPU first and falls back to CPU if unavailable. Changing reloads the engine.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        // Context Length selector
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Context Length",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            val selectedCtx = ContextLengthOption.fromTokens(settings.contextLengthTokens)
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                ContextLengthOption.entries.forEachIndexed { index, option ->
+                                    SegmentedButton(
+                                        selected = selectedCtx == option,
+                                        onClick = { onContextLengthChange(option.tokens) },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = ContextLengthOption.entries.size,
+                                        ),
+                                    ) {
+                                        Text(option.label)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "8K is recommended for local RAM usage. Changing reloads the engine.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        // System Prompt
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "System Prompt",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                TextButton(
+                                    onClick = { onSystemPromptChange(DEFAULT_AIRA_SYSTEM_PROMPT) },
+                                    enabled = settings.systemPrompt != DEFAULT_AIRA_SYSTEM_PROMPT,
+                                ) {
+                                    Text("Reset")
+                                }
+                            }
+                            OutlinedTextField(
+                                value = settings.systemPrompt,
+                                onValueChange = onSystemPromptChange,
+                                minLines = 3,
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 3. HF_TOKEN & MedGemma Model Download
                     SettingsSection(
                         icon = Icons.Outlined.Key,
                         title = "Hugging Face & Local Model",
@@ -364,7 +555,7 @@ fun SettingsDialog(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                InfoRow("Application", "AIRA (UI Preview)")
+                                InfoRow("Application", "AIRA")
                                 InfoRow("Operating System", platform.name)
                                 InfoRow("OS Version", platform.osVersion)
                                 InfoRow("Architecture", platform.architecture)
@@ -883,6 +1074,41 @@ private fun MedGemmaDownloadCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
 

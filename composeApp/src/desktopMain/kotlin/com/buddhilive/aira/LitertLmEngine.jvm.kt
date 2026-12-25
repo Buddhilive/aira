@@ -1,0 +1,348 @@
+package com.buddhilive.aira
+
+import com.buddhilive.aira.inference.ToolRegistry
+import com.buddhilive.aira.model.AttachmentKind
+import com.buddhilive.aira.model.ChatMessage
+import com.buddhilive.aira.model.EngineInitResult
+import com.buddhilive.aira.model.GenerationRequest
+import com.buddhilive.aira.model.InferenceBackend
+import com.buddhilive.aira.model.InferenceConfigSnapshot
+import com.buddhilive.aira.model.MAX_IMAGES_PER_MESSAGE
+import com.buddhilive.aira.model.MessageRole
+import com.buddhilive.aira.model.StreamChunk
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.LogSeverity
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
+import com.google.ai.edge.litertlm.ThinkingConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private object LitertLmManager {
+    val lock = Any()
+    var engine: Engine? = null
+    var activeConfig: InferenceConfigSnapshot? = null
+    var activeBackend: InferenceBackend? = null
+
+    var activeConversation: Conversation? = null
+    var activeConversationId: String? = null
+    var activeSystemPrompt: String? = null
+    var activeHistoryCount: Int = -1
+    var activeLastHistoryMessageId: String? = null
+
+    @Volatile
+    var cancelRequested: Boolean = false
+
+    fun cacheDirPath(): String {
+        val home = System.getProperty("user.home") ?: "."
+        val dir = File(File(home, ".aira"), "litert-cache")
+        if (!dir.exists()) dir.mkdirs()
+        return dir.absolutePath
+    }
+
+    fun closeConversationLocked() {
+        runCatching { activeConversation?.close() }
+        activeConversation = null
+        activeConversationId = null
+        activeSystemPrompt = null
+        activeHistoryCount = -1
+        activeLastHistoryMessageId = null
+    }
+
+    fun closeAllLocked() {
+        closeConversationLocked()
+        runCatching { engine?.close() }
+        engine = null
+        activeConfig = null
+        activeBackend = null
+    }
+
+    fun tryInit(config: InferenceConfigSnapshot, backend: InferenceBackend): Engine {
+        val litertBackend = when (backend) {
+            InferenceBackend.GPU -> Backend.GPU()
+            InferenceBackend.CPU, InferenceBackend.AUTO -> Backend.CPU()
+        }
+        val speculativeConfig = SpeculativeDecodingConfig(
+            mode = if (config.mtpEnabled) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF,
+        )
+        val engineConfig = EngineConfig(
+            modelPath = config.modelPath,
+            backend = litertBackend,
+            maxNumTokens = config.contextLengthTokens,
+            maxNumImages = MAX_IMAGES_PER_MESSAGE,
+            cacheDir = cacheDirPath(),
+            speculativeDecodingConfig = speculativeConfig,
+        )
+        val newEngine = Engine(engineConfig)
+        try {
+            newEngine.initialize()
+            return newEngine
+        } catch (t: Throwable) {
+            runCatching { newEngine.close() }
+            throw t
+        }
+    }
+
+    fun buildContents(message: ChatMessage): Contents {
+        val parts = mutableListOf<Content>()
+        // Per MedGemma 2 guidance: images BEFORE text, audio AFTER text.
+        message.attachments
+            .filter { it.kind == AttachmentKind.IMAGE && it.localPath.isNotBlank() }
+            .forEach { att ->
+                val f = File(att.localPath)
+                if (f.exists() && f.isFile) {
+                    parts += Content.ImageFile(f.absolutePath)
+                }
+            }
+
+        val text = message.content.trim()
+        if (text.isNotEmpty()) {
+            parts += Content.Text(text)
+        } else if (message.attachments.isNotEmpty()) {
+            parts += Content.Text("Please analyze the attached file(s).")
+        }
+
+        message.attachments
+            .filter { it.kind == AttachmentKind.AUDIO && it.localPath.isNotBlank() }
+            .forEach { att ->
+                val f = File(att.localPath)
+                if (f.exists() && f.isFile) {
+                    parts += Content.AudioFile(f.absolutePath)
+                }
+            }
+
+        return Contents.of(parts)
+    }
+
+    fun buildInitialMessages(history: List<ChatMessage>): List<Message> {
+        val result = mutableListOf<Message>()
+        for (msg in history) {
+            // Skip errored/empty assistant messages and omit old reasoning traces
+            if (msg.role == MessageRole.ASSISTANT) {
+                if (msg.error != null || msg.content.isBlank()) continue
+                result += Message.model(msg.content)
+            } else {
+                val contents = buildContents(msg)
+                if (contents.contents.isNotEmpty()) {
+                    result += Message.user(contents)
+                }
+            }
+        }
+        return result
+    }
+
+    fun extractText(message: Message): String {
+        val builder = StringBuilder()
+        for (part in message.contents.contents) {
+            if (part is Content.Text) {
+                builder.append(part.text)
+            }
+        }
+        return builder.toString()
+    }
+
+    fun extractThought(message: Message): String {
+        return message.channels["thought"]
+            ?: message.channels["thinking"]
+            ?: ""
+    }
+}
+
+actual suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): EngineInitResult =
+    withContext(Dispatchers.IO) {
+        val modelFile = File(config.modelPath)
+        if (!modelFile.exists() || !modelFile.isFile || modelFile.length() <= 0L) {
+            return@withContext EngineInitResult(
+                success = false,
+                errorMessage = "Model file not found at ${config.modelPath}. Please download MedGemma 2 in Settings.",
+            )
+        }
+
+        runCatching { Engine.setNativeMinLogSeverity(LogSeverity.ERROR) }
+
+        synchronized(LitertLmManager.lock) {
+            LitertLmManager.closeAllLocked()
+
+            when (config.backend) {
+                InferenceBackend.AUTO -> {
+                    val gpuError = try {
+                        val eng = LitertLmManager.tryInit(config, InferenceBackend.GPU)
+                        LitertLmManager.engine = eng
+                        LitertLmManager.activeConfig = config
+                        LitertLmManager.activeBackend = InferenceBackend.GPU
+                        return@withContext EngineInitResult(
+                            success = true,
+                            activeBackend = InferenceBackend.GPU,
+                            usedFallback = false,
+                        )
+                    } catch (t: Throwable) {
+                        t
+                    }
+
+                    // Fall back to CPU automatically
+                    try {
+                        val eng = LitertLmManager.tryInit(config, InferenceBackend.CPU)
+                        LitertLmManager.engine = eng
+                        LitertLmManager.activeConfig = config
+                        LitertLmManager.activeBackend = InferenceBackend.CPU
+                        EngineInitResult(
+                            success = true,
+                            activeBackend = InferenceBackend.CPU,
+                            usedFallback = true,
+                            errorMessage = gpuError.message,
+                        )
+                    } catch (cpuError: Throwable) {
+                        EngineInitResult(
+                            success = false,
+                            errorMessage = formatEngineError(cpuError),
+                        )
+                    }
+                }
+
+                InferenceBackend.GPU -> {
+                    try {
+                        val eng = LitertLmManager.tryInit(config, InferenceBackend.GPU)
+                        LitertLmManager.engine = eng
+                        LitertLmManager.activeConfig = config
+                        LitertLmManager.activeBackend = InferenceBackend.GPU
+                        EngineInitResult(
+                            success = true,
+                            activeBackend = InferenceBackend.GPU,
+                        )
+                    } catch (t: Throwable) {
+                        EngineInitResult(
+                            success = false,
+                            errorMessage = "GPU initialization failed: ${formatEngineError(t)}",
+                        )
+                    }
+                }
+
+                InferenceBackend.CPU -> {
+                    try {
+                        val eng = LitertLmManager.tryInit(config, InferenceBackend.CPU)
+                        LitertLmManager.engine = eng
+                        LitertLmManager.activeConfig = config
+                        LitertLmManager.activeBackend = InferenceBackend.CPU
+                        EngineInitResult(
+                            success = true,
+                            activeBackend = InferenceBackend.CPU,
+                        )
+                    } catch (t: Throwable) {
+                        EngineInitResult(
+                            success = false,
+                            errorMessage = "CPU initialization failed: ${formatEngineError(t)}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+actual fun streamInference(request: GenerationRequest): Flow<StreamChunk> = flow {
+    LitertLmManager.cancelRequested = false
+
+    val conversation = synchronized(LitertLmManager.lock) {
+        val eng = LitertLmManager.engine
+            ?: throw IllegalStateException("Inference engine is not initialized.")
+
+        val lastHistoryId = request.history.lastOrNull()?.id
+        val canReuse = LitertLmManager.activeConversation != null &&
+            LitertLmManager.activeConversationId == request.conversationId &&
+            LitertLmManager.activeSystemPrompt == request.systemPrompt &&
+            LitertLmManager.activeHistoryCount == request.history.size &&
+            LitertLmManager.activeLastHistoryMessageId == lastHistoryId &&
+            LitertLmManager.activeConversation?.isAlive == true
+
+        if (canReuse) {
+            LitertLmManager.activeConversation!!
+        } else {
+            LitertLmManager.closeConversationLocked()
+            val systemInstruction = request.systemPrompt.trim().takeIf { it.isNotEmpty() }?.let {
+                Contents.of(it)
+            }
+            val initialMessages = LitertLmManager.buildInitialMessages(request.history)
+            val tools = ToolRegistry.getProviders()
+            val convConfig = ConversationConfig(
+                systemInstruction = systemInstruction,
+                initialMessages = initialMessages,
+                tools = tools,
+                thinkingConfig = ThinkingConfig(
+                    enableThinking = request.thinkingEnabled,
+                ),
+            )
+            val newConv = eng.createConversation(convConfig)
+            LitertLmManager.activeConversation = newConv
+            LitertLmManager.activeConversationId = request.conversationId
+            LitertLmManager.activeSystemPrompt = request.systemPrompt
+            LitertLmManager.activeHistoryCount = request.history.size
+            LitertLmManager.activeLastHistoryMessageId = lastHistoryId
+            newConv
+        }
+    }
+
+    val userContents = LitertLmManager.buildContents(request.userMessage)
+    if (userContents.contents.isEmpty()) {
+        throw IllegalArgumentException("Message has no text or readable attachments.")
+    }
+
+    val turnThinking = ThinkingConfig(enableThinking = request.thinkingEnabled)
+    var succeeded = false
+    try {
+        conversation.sendMessageStream(
+            contents = userContents,
+            thinkingConfig = turnThinking,
+        ).collect { msg ->
+            if (LitertLmManager.cancelRequested) return@collect
+            val thought = LitertLmManager.extractThought(msg)
+            val text = LitertLmManager.extractText(msg)
+            if (thought.isNotEmpty() || text.isNotEmpty()) {
+                emit(StreamChunk(thoughtDelta = thought, textDelta = text))
+            }
+        }
+        succeeded = !LitertLmManager.cancelRequested
+    } finally {
+        synchronized(LitertLmManager.lock) {
+            if (succeeded) {
+                // Account for the completed user turn; the assistant turn ID will be passed on next send
+                LitertLmManager.activeHistoryCount = -1
+            } else {
+                // Force rebuild on next turn so cancelled/errored state never corrupts KV cache
+                LitertLmManager.closeConversationLocked()
+            }
+        }
+    }
+}.flowOn(Dispatchers.IO)
+
+actual fun cancelActiveInference() {
+    LitertLmManager.cancelRequested = true
+    val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeConversation }
+    runCatching { conv?.cancelProcess() }
+}
+
+actual fun closeInferenceEngine() {
+    synchronized(LitertLmManager.lock) {
+        LitertLmManager.closeAllLocked()
+    }
+}
+
+private fun formatEngineError(t: Throwable): String {
+    val raw = t.message?.takeIf { it.isNotBlank() } ?: t::class.simpleName ?: "Unknown error"
+    return when {
+        raw.contains("out of memory", ignoreCase = true) ||
+            raw.contains("oom", ignoreCase = true) ||
+            raw.contains("allocation", ignoreCase = true) ->
+            "Insufficient memory to load MedGemma 2. Try closing other apps or lowering Context Length to 8K."
+        else -> raw
+    }
+}

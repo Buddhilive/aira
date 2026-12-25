@@ -32,6 +32,18 @@ fun formatEta(seconds: Long?): String {
     }
 }
 
+fun formatDuration(seconds: Double?): String {
+    if (seconds == null || seconds < 0.0) return "Audio"
+    val total = seconds.roundToInt().coerceAtLeast(0)
+    val mins = total / 60
+    val secs = total % 60
+    return if (mins > 0) {
+        "${mins}:${secs.toString().padStart(2, '0')}"
+    } else {
+        "0:${secs.toString().padStart(2, '0')}"
+    }
+}
+
 private fun formatOneDecimal(value: Double): String {
     val rounded = (value * 10.0).roundToInt() / 10.0
     val whole = rounded.toLong()

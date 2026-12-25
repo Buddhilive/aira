@@ -1,8 +1,10 @@
 package com.buddhilive.aira
 
 import com.buddhilive.aira.data.MockData
+import com.buddhilive.aira.model.ContextLengthOption
 import com.buddhilive.aira.model.DownloadProgressSnapshot
 import com.buddhilive.aira.model.formatBytes
+import com.buddhilive.aira.model.formatDuration
 import com.buddhilive.aira.model.formatEta
 import com.buddhilive.aira.model.formatSpeed
 import com.buddhilive.aira.ui.components.MarkdownBlock
@@ -92,5 +94,17 @@ class AppTest {
             dir.endsWith("/.litert-lm/models/medgemma-2-e4b-it.litertlm"),
             "Expected LiteRT-LM models directory to end with /.litert-lm/models/medgemma-2-e4b-it.litertlm, got: $dir",
         )
+    }
+
+    @Test
+    fun durationFormattingAndContextLengthMapping() {
+        assertEquals("Audio", formatDuration(null))
+        assertEquals("0:12", formatDuration(12.2))
+        assertEquals("1:05", formatDuration(65.0))
+
+        assertEquals(ContextLengthOption.CTX_8K, ContextLengthOption.fromTokens(8192))
+        assertEquals(ContextLengthOption.CTX_16K, ContextLengthOption.fromTokens(16384))
+        assertEquals(ContextLengthOption.CTX_32K, ContextLengthOption.fromTokens(32768))
+        assertEquals(ContextLengthOption.CTX_8K, ContextLengthOption.fromTokens(999))
     }
 }

@@ -8,6 +8,7 @@ plugins {
 }
 
 kotlin {
+    jvmToolchain(25)
     jvm("desktop")
 
     sourceSets {
@@ -27,6 +28,8 @@ kotlin {
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
+            implementation(libs.litertlm.jvm)
+            implementation(libs.sqlite.jdbc)
         }
 
         commonTest.dependencies {
@@ -35,8 +38,13 @@ kotlin {
     }
 }
 
+val jdk25Launcher = javaToolchains.launcherFor {
+    languageVersion.set(JavaLanguageVersion.of(25))
+}
+
 compose.desktop {
     application {
+        javaHome = jdk25Launcher.get().metadata.installationPath.asFile.absolutePath
         mainClass = "com.buddhilive.aira.MainKt"
 
         nativeDistributions {

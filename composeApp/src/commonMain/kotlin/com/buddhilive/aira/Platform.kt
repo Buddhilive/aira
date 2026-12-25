@@ -1,10 +1,19 @@
 package com.buddhilive.aira
 
+import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
+import com.buddhilive.aira.model.AttachmentPickResult
+import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.DownloadProgressSnapshot
+import com.buddhilive.aira.model.EngineInitResult
+import com.buddhilive.aira.model.GenerationRequest
+import com.buddhilive.aira.model.InferenceConfigSnapshot
 import com.buddhilive.aira.model.LocalModelState
 import com.buddhilive.aira.model.ModelDownloadResult
+import com.buddhilive.aira.model.PersistedAppState
+import com.buddhilive.aira.model.StreamChunk
 import com.buddhilive.aira.model.TokenValidationResult
+import kotlinx.coroutines.flow.Flow
 
 interface Platform {
     val name: String
@@ -17,15 +26,34 @@ expect fun getPlatform(): Platform
 
 expect fun currentTimeMillis(): Long
 
-expect fun pickAttachments(): List<AttachedFile>
+expect fun pickAttachments(existing: List<AttachedFile>): AttachmentPickResult
 
-expect fun readPersistedStateJson(): String?
+expect fun copyAttachmentsToConversation(
+    conversationId: String,
+    attachments: List<AttachedFile>,
+): List<AttachedFile>
 
-expect fun writePersistedStateJson(json: String)
+expect fun deleteConversationAttachments(conversationId: String)
+
+expect fun deleteAllConversationAttachments()
+
+expect fun attachmentFileExists(path: String): Boolean
+
+expect fun loadPersistedState(): PersistedAppState?
+
+expect fun saveSettingsAndUi(settings: AppSettings, sidebarCollapsed: Boolean)
+
+expect fun upsertConversation(conversation: Conversation)
+
+expect fun deleteConversationById(conversationId: String)
+
+expect fun clearAllConversations()
 
 expect fun openExternalUrl(url: String)
 
 expect fun getLitertLmModelsDir(): String
+
+expect fun getInstalledModelPath(filename: String): String
 
 expect fun inspectLocalModel(): LocalModelState
 
@@ -42,3 +70,11 @@ expect suspend fun downloadModelFile(
 expect fun deletePartialModelFiles()
 
 expect fun deleteInstalledModel(filename: String): Boolean
+
+expect suspend fun initializeInferenceEngine(config: InferenceConfigSnapshot): EngineInitResult
+
+expect fun streamInference(request: GenerationRequest): Flow<StreamChunk>
+
+expect fun cancelActiveInference()
+
+expect fun closeInferenceEngine()

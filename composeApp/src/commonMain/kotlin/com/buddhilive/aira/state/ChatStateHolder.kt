@@ -6,18 +6,28 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.buddhilive.aira.cancelActiveInference
+import com.buddhilive.aira.closeInferenceEngine
+import com.buddhilive.aira.copyAttachmentsToConversation
 import com.buddhilive.aira.currentTimeMillis
 import com.buddhilive.aira.data.AiraStore
-import com.buddhilive.aira.data.MockData
 import com.buddhilive.aira.deleteInstalledModel
 import com.buddhilive.aira.deletePartialModelFiles
 import com.buddhilive.aira.downloadModelFile
+import com.buddhilive.aira.getInstalledModelPath
+import com.buddhilive.aira.initializeInferenceEngine
 import com.buddhilive.aira.inspectLocalModel
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
+import com.buddhilive.aira.model.ChatError
+import com.buddhilive.aira.model.ChatErrorKind
 import com.buddhilive.aira.model.ChatMessage
 import com.buddhilive.aira.model.Conversation
+import com.buddhilive.aira.model.EngineStatus
+import com.buddhilive.aira.model.GenerationRequest
 import com.buddhilive.aira.model.HfTokenValidationStatus
+import com.buddhilive.aira.model.InferenceBackend
+import com.buddhilive.aira.model.InferenceConfigSnapshot
 import com.buddhilive.aira.model.MEDGEMMA_MODEL_REPO
 import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.ModelDownloadError
@@ -25,15 +35,14 @@ import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.ModelFileMetadata
-import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.TokenValidationResult
 import com.buddhilive.aira.pickAttachments
+import com.buddhilive.aira.streamInference
 import com.buddhilive.aira.validateHfTokenAndRepo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class ChatStateHolder(
@@ -60,7 +69,22 @@ class ChatStateHolder(
     var pendingAttachments by mutableStateOf<List<AttachedFile>>(emptyList())
         private set
 
+    var attachmentErrors by mutableStateOf<List<String>>(emptyList())
+        private set
+
     var streamingMessageId by mutableStateOf<String?>(null)
+        private set
+
+    var engineStatus by mutableStateOf(EngineStatus.UNLOADED)
+        private set
+
+    var activeEngineBackend by mutableStateOf<InferenceBackend?>(null)
+        private set
+
+    var usedCpuFallback by mutableStateOf(false)
+        private set
+
+    var engineErrorMessage by mutableStateOf<String?>(null)
         private set
 
     var modelDownloadStatus by mutableStateOf(ModelDownloadStatus.IDLE)
@@ -109,6 +133,7 @@ class ChatStateHolder(
         private set
 
     private var streamingJob: Job? = null
+    private var engineInitJob: Job? = null
     private var validationJob: Job? = null
     private var downloadJob: Job? = null
     private var nextIdCounter = 1L
@@ -125,6 +150,9 @@ class ChatStateHolder(
     val isModelReady: Boolean
         get() = modelDownloadStatus == ModelDownloadStatus.READY && installedModelFilename != null
 
+    val isEngineReady: Boolean
+        get() = isModelReady && engineStatus == EngineStatus.READY
+
     val isDownloadActive: Boolean
         get() = modelDownloadStatus == ModelDownloadStatus.DOWNLOADING ||
             modelDownloadStatus == ModelDownloadStatus.CHECKING
@@ -136,11 +164,6 @@ class ChatStateHolder(
             settings = loaded.settings
             sidebarCollapsed = loaded.sidebarCollapsed
             activeConversationId = loaded.conversations.maxByOrNull { it.updatedAtMs }?.id
-        } else {
-            val samples = MockData.initialConversations()
-            conversations = samples
-            activeConversationId = samples.firstOrNull()?.id
-            persist()
         }
         refreshLocalModelState()
     }
@@ -159,12 +182,14 @@ class ChatStateHolder(
             modelDownloadError = null
             if (!settings.medGemmaDownloaded) {
                 settings = settings.copy(medGemmaDownloaded = true)
-                persist()
+                persistSettings()
             }
+            ensureEngineInitialized(forceReload = false)
         } else {
             installedModelFilename = null
             installedModelSizeBytes = 0L
             partialModelSizeBytes = local.partialSizeBytes
+            unloadEngine()
             if (!isDownloadActive) {
                 modelDownloadStatus = if (local.partialSizeBytes > 0L) {
                     ModelDownloadStatus.PAUSED
@@ -181,9 +206,82 @@ class ChatStateHolder(
             }
             if (settings.medGemmaDownloaded) {
                 settings = settings.copy(medGemmaDownloaded = false)
-                persist()
+                persistSettings()
             }
         }
+    }
+
+    fun ensureEngineInitialized(forceReload: Boolean = false) {
+        val filename = installedModelFilename ?: return
+        if (!forceReload && (engineStatus == EngineStatus.READY || engineStatus == EngineStatus.LOADING)) {
+            return
+        }
+        if (isStreaming) {
+            stopStreaming()
+        }
+
+        engineInitJob?.cancel()
+        engineStatus = EngineStatus.LOADING
+        engineErrorMessage = null
+        usedCpuFallback = false
+
+        val config = InferenceConfigSnapshot(
+            modelPath = getInstalledModelPath(filename),
+            backend = settings.backend,
+            mtpEnabled = settings.mtpEnabled,
+            contextLengthTokens = settings.contextLengthTokens,
+        )
+
+        engineInitJob = scope.launch {
+            try {
+                val result = initializeInferenceEngine(config)
+                if (result.success) {
+                    engineStatus = EngineStatus.READY
+                    activeEngineBackend = result.activeBackend
+                    usedCpuFallback = result.usedFallback
+                    engineErrorMessage = if (result.usedFallback) {
+                        "GPU unavailable — running on CPU."
+                    } else {
+                        null
+                    }
+                } else {
+                    engineStatus = EngineStatus.ERROR
+                    activeEngineBackend = null
+                    engineErrorMessage = result.errorMessage ?: "Failed to initialize MedGemma 2 engine."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                engineStatus = EngineStatus.ERROR
+                activeEngineBackend = null
+                engineErrorMessage = e.message ?: "Failed to initialize MedGemma 2 engine."
+            }
+        }
+    }
+
+    fun reloadEngine() {
+        if (!isModelReady) return
+        ensureEngineInitialized(forceReload = true)
+    }
+
+    private fun unloadEngine() {
+        engineInitJob?.cancel()
+        engineInitJob = null
+        if (isStreaming) {
+            stopStreaming()
+        }
+        closeInferenceEngine()
+        engineStatus = EngineStatus.UNLOADED
+        activeEngineBackend = null
+        usedCpuFallback = false
+        engineErrorMessage = null
+    }
+
+    fun dispose() {
+        streamingJob?.cancel()
+        engineInitJob?.cancel()
+        cancelActiveInference()
+        closeInferenceEngine()
     }
 
     private fun generateId(prefix: String): String {
@@ -191,19 +289,18 @@ class ChatStateHolder(
         return "$prefix-${currentTimeMillis()}-$nextIdCounter"
     }
 
-    private fun persist() {
-        AiraStore.save(
-            PersistedAppState(
-                conversations = conversations,
-                settings = settings,
-                sidebarCollapsed = sidebarCollapsed,
-            ),
-        )
+    private fun persistSettings() {
+        AiraStore.saveSettings(settings, sidebarCollapsed)
+    }
+
+    private fun persistConversation(conversationId: String) {
+        val conv = conversations.firstOrNull { it.id == conversationId } ?: return
+        AiraStore.saveConversation(conv)
     }
 
     fun toggleSidebar() {
         sidebarCollapsed = !sidebarCollapsed
-        persist()
+        persistSettings()
     }
 
     fun openSettings() {
@@ -218,12 +315,17 @@ class ChatStateHolder(
         inputText = text
     }
 
+    fun dismissAttachmentErrors() {
+        attachmentErrors = emptyList()
+    }
+
     fun attachFilesFromPicker() {
         if (!isModelReady) return
-        val picked = pickAttachments()
-        if (picked.isNotEmpty()) {
-            pendingAttachments = pendingAttachments + picked
+        val result = pickAttachments(pendingAttachments)
+        if (result.accepted.isNotEmpty()) {
+            pendingAttachments = pendingAttachments + result.accepted
         }
+        attachmentErrors = result.rejectedMessages
     }
 
     fun removePendingAttachment(id: String) {
@@ -235,6 +337,7 @@ class ChatStateHolder(
         activeConversationId = null
         inputText = ""
         pendingAttachments = emptyList()
+        attachmentErrors = emptyList()
     }
 
     fun selectConversation(id: String) {
@@ -242,6 +345,7 @@ class ChatStateHolder(
         stopStreaming()
         activeConversationId = id
         pendingAttachments = emptyList()
+        attachmentErrors = emptyList()
     }
 
     fun renameConversation(id: String, newTitle: String) {
@@ -250,7 +354,7 @@ class ChatStateHolder(
         conversations = conversations.map { conv ->
             if (conv.id == id) conv.copy(title = cleaned) else conv
         }
-        persist()
+        persistConversation(id)
     }
 
     fun deleteConversation(id: String) {
@@ -259,14 +363,14 @@ class ChatStateHolder(
             activeConversationId = null
         }
         conversations = conversations.filterNot { it.id == id }
-        persist()
+        AiraStore.deleteConversation(id)
     }
 
     fun clearAllChats() {
         stopStreaming()
         conversations = emptyList()
         activeConversationId = null
-        persist()
+        AiraStore.clearAll()
     }
 
     fun sendPromptText(prompt: String) {
@@ -278,16 +382,22 @@ class ChatStateHolder(
     fun sendCurrentMessage() {
         if (!isModelReady || isStreaming) return
         val prompt = inputText.trim()
-        val attachments = pendingAttachments
-        if (prompt.isEmpty() && attachments.isEmpty()) return
+        val rawAttachments = pendingAttachments
+        if (prompt.isEmpty() && rawAttachments.isEmpty()) return
 
         val now = currentTimeMillis()
+        val existing = activeConversation
+        val targetConvId = existing?.id ?: generateId("conv")
+
+        // Copy attachments into ~/.aira/attachments/<conversationId>/ so history remains intact
+        val storedAttachments = copyAttachmentsToConversation(targetConvId, rawAttachments)
+
         val userMessage = ChatMessage(
             id = generateId("msg"),
             role = MessageRole.USER,
             content = prompt,
             timestampMs = now,
-            attachments = attachments,
+            attachments = storedAttachments,
         )
 
         val assistantId = generateId("msg")
@@ -298,12 +408,11 @@ class ChatStateHolder(
             timestampMs = now + 1,
         )
 
-        val existing = activeConversation
-        val targetConvId: String
+        val priorHistory: List<ChatMessage>
         if (existing == null) {
-            targetConvId = generateId("conv")
+            priorHistory = emptyList()
             val autoTitle = prompt.ifBlank {
-                attachments.firstOrNull()?.name ?: "New Research Chat"
+                storedAttachments.firstOrNull()?.name ?: "New Research Chat"
             }.take(42).let { if (prompt.length > 42) "$it…" else it }
 
             val newConv = Conversation(
@@ -315,7 +424,7 @@ class ChatStateHolder(
             conversations = listOf(newConv) + conversations
             activeConversationId = targetConvId
         } else {
-            targetConvId = existing.id
+            priorHistory = existing.messages
             conversations = conversations.map { conv ->
                 if (conv.id == targetConvId) {
                     conv.copy(
@@ -330,13 +439,16 @@ class ChatStateHolder(
 
         inputText = ""
         pendingAttachments = emptyList()
-        persist()
+        attachmentErrors = emptyList()
+        // Save immediately when user sends a message
+        persistConversation(targetConvId)
 
-        val fullReply = MockData.generateMockResponse(
-            userPrompt = prompt.ifBlank { "Attached file analysis" },
-            attachments = attachments,
+        launchGeneration(
+            conversationId = targetConvId,
+            assistantMessageId = assistantId,
+            history = priorHistory,
+            userMessage = userMessage,
         )
-        streamAssistantReply(targetConvId, assistantId, fullReply)
     }
 
     fun regenerateLastResponse() {
@@ -346,6 +458,7 @@ class ChatStateHolder(
         if (lastUserIndex == -1) return
 
         val lastUserMsg = conv.messages[lastUserIndex]
+        val priorHistory = conv.messages.take(lastUserIndex)
         val assistantId = generateId("msg")
         val now = currentTimeMillis()
         val assistantPlaceholder = ChatMessage(
@@ -358,59 +471,183 @@ class ChatStateHolder(
         conversations = conversations.map { c ->
             if (c.id == conv.id) {
                 c.copy(
-                    messages = c.messages.take(lastUserIndex + 1) + assistantPlaceholder,
+                    messages = priorHistory + lastUserMsg + assistantPlaceholder,
                     updatedAtMs = now,
                 )
             } else {
                 c
             }
         }
-        persist()
+        persistConversation(conv.id)
 
-        val fullReply = MockData.generateMockResponse(
-            userPrompt = lastUserMsg.content.ifBlank { "Attached file analysis" },
-            attachments = lastUserMsg.attachments,
+        launchGeneration(
+            conversationId = conv.id,
+            assistantMessageId = assistantId,
+            history = priorHistory,
+            userMessage = lastUserMsg,
         )
-        streamAssistantReply(conv.id, assistantId, fullReply)
     }
 
-    private fun streamAssistantReply(
+    private fun launchGeneration(
         conversationId: String,
-        messageId: String,
-        fullText: String,
+        assistantMessageId: String,
+        history: List<ChatMessage>,
+        userMessage: ChatMessage,
     ) {
+        if (!isEngineReady) {
+            val error = when (engineStatus) {
+                EngineStatus.LOADING -> ChatError(
+                    kind = ChatErrorKind.ENGINE_NOT_READY,
+                    message = "MedGemma 2 is still loading into memory. Please retry in a moment.",
+                    canRetry = true,
+                    openSettingsHint = false,
+                )
+                EngineStatus.ERROR -> ChatError(
+                    kind = ChatErrorKind.ENGINE_NOT_READY,
+                    message = engineErrorMessage ?: "MedGemma 2 engine failed to initialize.",
+                    canRetry = true,
+                    openSettingsHint = true,
+                )
+                else -> ChatError(
+                    kind = ChatErrorKind.MODEL_MISSING,
+                    message = "MedGemma 2 engine is not ready. Open Settings to check model status.",
+                    canRetry = true,
+                    openSettingsHint = true,
+                )
+            }
+            updateAssistantMessage(conversationId, assistantMessageId) {
+                it.copy(error = error, isThinkingDone = true)
+            }
+            persistConversation(conversationId)
+            if (engineStatus != EngineStatus.LOADING) {
+                ensureEngineInitialized(forceReload = false)
+            }
+            return
+        }
+
         streamingJob?.cancel()
-        streamingMessageId = messageId
+        streamingMessageId = assistantMessageId
+
+        val request = GenerationRequest(
+            conversationId = conversationId,
+            history = history,
+            userMessage = userMessage,
+            thinkingEnabled = settings.thinkingEnabled,
+            systemPrompt = settings.systemPrompt,
+            contextLengthTokens = settings.contextLengthTokens,
+        )
+
+        val thoughtBuffer = StringBuilder()
+        val textBuffer = StringBuilder()
+        var thinkingFinished = false
 
         streamingJob = scope.launch {
             try {
-                delay(220)
-                val chunkSize = 18
-                var cursor = 0
-                while (cursor < fullText.length) {
-                    val end = (cursor + chunkSize).coerceAtMost(fullText.length)
-                    cursor = end
-                    val partial = fullText.substring(0, end)
-                    updateMessageContent(conversationId, messageId, partial)
-                    delay(28)
+                streamInference(request).collect { chunk ->
+                    if (chunk.thoughtDelta.isNotEmpty()) {
+                        thoughtBuffer.append(chunk.thoughtDelta)
+                    }
+                    if (chunk.textDelta.isNotEmpty()) {
+                        if (!thinkingFinished) {
+                            thinkingFinished = true
+                        }
+                        textBuffer.append(chunk.textDelta)
+                    }
+                    updateAssistantMessage(conversationId, assistantMessageId) { msg ->
+                        msg.copy(
+                            reasoning = thoughtBuffer.toString(),
+                            content = textBuffer.toString(),
+                            isThinkingDone = thinkingFinished,
+                        )
+                    }
+                }
+                updateAssistantMessage(conversationId, assistantMessageId) { msg ->
+                    msg.copy(
+                        reasoning = thoughtBuffer.toString(),
+                        content = textBuffer.toString(),
+                        isThinkingDone = true,
+                    )
+                }
+            } catch (e: CancellationException) {
+                updateAssistantMessage(conversationId, assistantMessageId) { msg ->
+                    msg.copy(
+                        reasoning = thoughtBuffer.toString(),
+                        content = textBuffer.toString(),
+                        isThinkingDone = true,
+                        isStopped = true,
+                    )
+                }
+                throw e
+            } catch (t: Throwable) {
+                val chatError = mapGenerationError(t)
+                updateAssistantMessage(conversationId, assistantMessageId) { msg ->
+                    msg.copy(
+                        reasoning = thoughtBuffer.toString(),
+                        content = textBuffer.toString(),
+                        isThinkingDone = true,
+                        error = chatError,
+                    )
                 }
             } finally {
-                streamingMessageId = null
-                persist()
+                if (streamingMessageId == assistantMessageId) {
+                    streamingMessageId = null
+                }
+                persistConversation(conversationId)
             }
         }
     }
 
-    private fun updateMessageContent(
+    private fun mapGenerationError(t: Throwable): ChatError {
+        val raw = t.message?.takeIf { it.isNotBlank() } ?: t::class.simpleName ?: "Unknown error"
+        return when {
+            raw.contains("out of memory", ignoreCase = true) ||
+                raw.contains("oom", ignoreCase = true) -> ChatError(
+                kind = ChatErrorKind.OUT_OF_MEMORY,
+                message = "Ran out of memory while generating. Try a shorter prompt, fewer attachments, or 8K context in Settings.",
+                canRetry = true,
+                openSettingsHint = true,
+            )
+            raw.contains("context", ignoreCase = true) ||
+                raw.contains("max_num_tokens", ignoreCase = true) ||
+                raw.contains("token limit", ignoreCase = true) -> ChatError(
+                kind = ChatErrorKind.CONTEXT_LIMIT,
+                message = "Conversation exceeded the configured context length. Start a new chat or increase context length in Settings.",
+                canRetry = false,
+                openSettingsHint = true,
+            )
+            raw.contains("attachment", ignoreCase = true) ||
+                raw.contains("image", ignoreCase = true) ||
+                raw.contains("audio", ignoreCase = true) -> ChatError(
+                kind = ChatErrorKind.INVALID_ATTACHMENT,
+                message = "Could not process an attached file: $raw",
+                canRetry = true,
+                openSettingsHint = false,
+            )
+            raw.contains("not initialized", ignoreCase = true) -> ChatError(
+                kind = ChatErrorKind.ENGINE_NOT_READY,
+                message = "MedGemma 2 engine is not initialized. Retry or check Settings.",
+                canRetry = true,
+                openSettingsHint = true,
+            )
+            else -> ChatError(
+                kind = ChatErrorKind.GENERATION_FAILED,
+                message = "Generation failed: $raw",
+                canRetry = true,
+                openSettingsHint = false,
+            )
+        }
+    }
+
+    private fun updateAssistantMessage(
         conversationId: String,
         messageId: String,
-        content: String,
+        transform: (ChatMessage) -> ChatMessage,
     ) {
         conversations = conversations.map { conv ->
             if (conv.id == conversationId) {
                 conv.copy(
                     messages = conv.messages.map { msg ->
-                        if (msg.id == messageId) msg.copy(content = content) else msg
+                        if (msg.id == messageId) transform(msg) else msg
                     },
                 )
             } else {
@@ -420,15 +657,54 @@ class ChatStateHolder(
     }
 
     fun stopStreaming() {
+        val activeId = streamingMessageId
+        val convId = activeConversationId
+        if (activeId != null) {
+            cancelActiveInference()
+        }
         streamingJob?.cancel()
         streamingJob = null
         streamingMessageId = null
-        persist()
+        if (activeId != null && convId != null) {
+            persistConversation(convId)
+        }
     }
 
     fun updateThemeMode(mode: ThemeMode) {
         settings = settings.copy(themeMode = mode)
-        persist()
+        persistSettings()
+    }
+
+    fun updateThinkingEnabled(enabled: Boolean) {
+        if (settings.thinkingEnabled == enabled) return
+        settings = settings.copy(thinkingEnabled = enabled)
+        persistSettings()
+    }
+
+    fun updateMtpEnabled(enabled: Boolean) {
+        if (settings.mtpEnabled == enabled) return
+        settings = settings.copy(mtpEnabled = enabled)
+        persistSettings()
+        reloadEngine()
+    }
+
+    fun updateBackend(backend: InferenceBackend) {
+        if (settings.backend == backend) return
+        settings = settings.copy(backend = backend)
+        persistSettings()
+        reloadEngine()
+    }
+
+    fun updateContextLength(tokens: Int) {
+        if (settings.contextLengthTokens == tokens) return
+        settings = settings.copy(contextLengthTokens = tokens)
+        persistSettings()
+        reloadEngine()
+    }
+
+    fun updateSystemPrompt(prompt: String) {
+        settings = settings.copy(systemPrompt = prompt)
+        persistSettings()
     }
 
     fun updateHfToken(token: String) {
@@ -447,7 +723,7 @@ class ChatStateHolder(
                 ModelDownloadStatus.IDLE
             }
         }
-        persist()
+        persistSettings()
     }
 
     fun verifyHfToken() {
@@ -509,7 +785,6 @@ class ChatStateHolder(
 
         downloadJob = scope.launch {
             try {
-                // Always verify token + discover model file & size before starting download
                 tokenValidationStatus = HfTokenValidationStatus.VALIDATING
                 tokenValidationMessage = "Checking token and model access…"
 
@@ -584,7 +859,8 @@ class ChatStateHolder(
                         modelDownloadError = null
                         modelDownloadStatus = ModelDownloadStatus.READY
                         settings = settings.copy(medGemmaDownloaded = true)
-                        persist()
+                        persistSettings()
+                        ensureEngineInitialized(forceReload = true)
                     }
                     is ModelDownloadResult.Failure -> {
                         modelDownloadError = result.error
@@ -635,6 +911,8 @@ class ChatStateHolder(
     fun removeModel() {
         downloadJob?.cancel()
         downloadJob = null
+        // Close LiteRT-LM engine first to release Windows file handles before deleting
+        unloadEngine()
         val filename = installedModelFilename
         if (filename != null) {
             deleteInstalledModel(filename)
@@ -651,6 +929,6 @@ class ChatStateHolder(
         modelDownloadError = null
         modelDownloadStatus = ModelDownloadStatus.IDLE
         settings = settings.copy(medGemmaDownloaded = false)
-        persist()
+        persistSettings()
     }
 }

@@ -10,9 +10,41 @@ enum class ThemeMode(val label: String) {
 }
 
 @Serializable
+enum class InferenceBackend(val label: String) {
+    AUTO("Auto"),
+    GPU("GPU"),
+    CPU("CPU"),
+}
+
+enum class ContextLengthOption(val tokens: Int, val label: String) {
+    CTX_8K(8192, "8K"),
+    CTX_16K(16384, "16K"),
+    CTX_32K(32768, "32K"),
+    ;
+
+    companion object {
+        fun fromTokens(tokens: Int): ContextLengthOption =
+            entries.firstOrNull { it.tokens == tokens } ?: CTX_8K
+    }
+}
+
+enum class EngineStatus {
+    UNLOADED,
+    LOADING,
+    READY,
+    ERROR,
+}
+
+@Serializable
 enum class MessageRole {
     USER,
     ASSISTANT,
+}
+
+@Serializable
+enum class AttachmentKind {
+    IMAGE,
+    AUDIO,
 }
 
 @Serializable
@@ -113,6 +145,36 @@ data class AttachedFile(
     val id: String,
     val name: String,
     val sizeBytes: Long = 0L,
+    val kind: AttachmentKind = AttachmentKind.IMAGE,
+    val mimeType: String = "",
+    val localPath: String = "",
+    val durationSeconds: Double? = null,
+    val widthPx: Int? = null,
+    val heightPx: Int? = null,
+)
+
+data class AttachmentPickResult(
+    val accepted: List<AttachedFile> = emptyList(),
+    val rejectedMessages: List<String> = emptyList(),
+)
+
+@Serializable
+enum class ChatErrorKind {
+    ENGINE_NOT_READY,
+    MODEL_MISSING,
+    OUT_OF_MEMORY,
+    INVALID_ATTACHMENT,
+    CONTEXT_LIMIT,
+    GENERATION_FAILED,
+    UNKNOWN,
+}
+
+@Serializable
+data class ChatError(
+    val kind: ChatErrorKind,
+    val message: String,
+    val canRetry: Boolean = true,
+    val openSettingsHint: Boolean = false,
 )
 
 @Serializable
@@ -122,6 +184,10 @@ data class ChatMessage(
     val content: String,
     val timestampMs: Long,
     val attachments: List<AttachedFile> = emptyList(),
+    val reasoning: String = "",
+    val isThinkingDone: Boolean = false,
+    val isStopped: Boolean = false,
+    val error: ChatError? = null,
 )
 
 @Serializable
@@ -137,6 +203,11 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hfToken: String = "",
     val medGemmaDownloaded: Boolean = false,
+    val thinkingEnabled: Boolean = true,
+    val mtpEnabled: Boolean = false,
+    val backend: InferenceBackend = InferenceBackend.AUTO,
+    val contextLengthTokens: Int = DEFAULT_CONTEXT_LENGTH_TOKENS,
+    val systemPrompt: String = DEFAULT_AIRA_SYSTEM_PROMPT,
 )
 
 @Serializable
@@ -152,7 +223,50 @@ data class PromptSuggestion(
     val prompt: String,
 )
 
+data class StreamChunk(
+    val thoughtDelta: String = "",
+    val textDelta: String = "",
+)
+
+data class InferenceConfigSnapshot(
+    val modelPath: String,
+    val backend: InferenceBackend,
+    val mtpEnabled: Boolean,
+    val contextLengthTokens: Int,
+)
+
+data class GenerationRequest(
+    val conversationId: String,
+    val history: List<ChatMessage>,
+    val userMessage: ChatMessage,
+    val thinkingEnabled: Boolean,
+    val systemPrompt: String,
+    val contextLengthTokens: Int,
+)
+
+data class EngineInitResult(
+    val success: Boolean,
+    val activeBackend: InferenceBackend? = null,
+    val usedFallback: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 const val MEDGEMMA_MODEL_REPO = "litert-community/medgemma-2-e4b-it-litert-lm"
 const val MEDGEMMA_MODEL_DIR_NAME = "medgemma-2-e4b-it.litertlm"
 const val MEDGEMMA_MODEL_URL = "https://huggingface.co/$MEDGEMMA_MODEL_REPO"
-const val MEDGEMMA_MODEL_SIZE_LABEL = "~2.6 GB (LiteRT-LM)"
+const val MEDGEMMA_MODEL_SIZE_LABEL = "~4.7 GB (LiteRT-LM)"
+
+const val DEFAULT_CONTEXT_LENGTH_TOKENS = 8192
+const val DEFAULT_AIRA_SYSTEM_PROMPT =
+    "You are AIRA, a local medical research assistant powered by MedGemma 2. " +
+        "Provide clear, evidence-oriented, well-structured responses for research and educational purposes. " +
+        "State uncertainties clearly, never fabricate citations, and remind users that outputs do not replace professional medical advice."
+
+val SUPPORTED_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+val SUPPORTED_AUDIO_EXTENSIONS = setOf("wav", "mp3")
+const val MAX_IMAGE_FILE_BYTES = 20L * 1024L * 1024L
+const val MAX_AUDIO_FILE_BYTES = 25L * 1024L * 1024L
+const val MAX_AUDIO_DURATION_SECONDS = 30.0
+const val MAX_IMAGES_PER_MESSAGE = 4
+const val MAX_AUDIO_PER_MESSAGE = 1
+const val MAX_ATTACHMENTS_PER_MESSAGE = 5

@@ -27,6 +27,7 @@ fun main() = application {
             if (state.isDownloadActive) {
                 showExitDownloadDialog = true
             } else {
+                state.dispose()
                 exitApplication()
             }
         },
@@ -40,6 +41,7 @@ fun main() = application {
             onDismissExitDialog = { showExitDownloadDialog = false },
             onConfirmExit = {
                 showExitDownloadDialog = false
+                state.dispose()
                 exitApplication()
             },
         )
