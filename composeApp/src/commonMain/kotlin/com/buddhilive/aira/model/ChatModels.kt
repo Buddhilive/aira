@@ -153,5 +153,6 @@ data class PromptSuggestion(
 )
 
 const val MEDGEMMA_MODEL_REPO = "litert-community/medgemma-2-e4b-it-litert-lm"
+const val MEDGEMMA_MODEL_DIR_NAME = "medgemma-2-e4b-it.litertlm"
 const val MEDGEMMA_MODEL_URL = "https://huggingface.co/$MEDGEMMA_MODEL_REPO"
 const val MEDGEMMA_MODEL_SIZE_LABEL = "~2.6 GB (LiteRT-LM)"

@@ -2,7 +2,9 @@ package com.buddhilive.aira
 
 import com.buddhilive.aira.model.DownloadProgressSnapshot
 import com.buddhilive.aira.model.LocalModelState
+import com.buddhilive.aira.model.MEDGEMMA_MODEL_DIR_NAME
 import com.buddhilive.aira.model.ModelDownloadError
+import com.buddhilive.aira.model.MEDGEMMA_MODEL_DIR_NAME
 import com.buddhilive.aira.model.ModelDownloadErrorKind
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.ModelFileMetadata
@@ -44,7 +46,7 @@ private val hfJson = Json { ignoreUnknownKeys = true }
 
 private fun litertModelsDirFile(): File {
     val home = System.getProperty("user.home") ?: "."
-    return File(File(home, ".litert-lm"), "models")
+    return File(File(File(home, ".litert-lm"), "models"), MEDGEMMA_MODEL_DIR_NAME)
 }
 
 actual fun getLitertLmModelsDir(): String = litertModelsDirFile().absolutePath

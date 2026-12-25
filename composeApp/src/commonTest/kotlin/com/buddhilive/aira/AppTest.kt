@@ -89,8 +89,8 @@ class AppTest {
     fun litertLmModelsDirPointsToExpectedLocation() {
         val dir = getLitertLmModelsDir().replace('\\', '/')
         assertTrue(
-            dir.endsWith("/.litert-lm/models"),
-            "Expected LiteRT-LM models directory to end with /.litert-lm/models, got: $dir",
+            dir.endsWith("/.litert-lm/models/medgemma-2-e4b-it.litertlm"),
+            "Expected LiteRT-LM models directory to end with /.litert-lm/models/medgemma-2-e4b-it.litertlm, got: $dir",
         )
     }
 }
