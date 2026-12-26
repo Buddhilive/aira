@@ -1,15 +1,24 @@
 package com.buddhilive.aira.data
 
+import com.buddhilive.aira.model.AmbientNote
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.AttachmentKind
+import com.buddhilive.aira.model.BUILT_IN_SOAP_TEMPLATE_ID
 import com.buddhilive.aira.model.ChatError
 import com.buddhilive.aira.model.ChatMessage
 import com.buddhilive.aira.model.ContextCompactionState
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.MessageRole
+import com.buddhilive.aira.model.NoteSectionValue
+import com.buddhilive.aira.model.NoteTemplate
+import com.buddhilive.aira.model.PagedResult
+import com.buddhilive.aira.model.PatientInfo
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.PubMedGrounding
+import com.buddhilive.aira.model.TemplateSection
+import com.buddhilive.aira.model.builtInSoapTemplate
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.sql.Connection
@@ -109,10 +118,43 @@ object AiraDatabase {
                     )
                     st.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, seq)")
                     st.execute("CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(message_id)")
+                    st.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS ambient_templates (
+                            id TEXT PRIMARY KEY,
+                            name TEXT NOT NULL,
+                            description TEXT NOT NULL DEFAULT '',
+                            sections_json TEXT NOT NULL,
+                            schema_json TEXT NOT NULL,
+                            is_built_in INTEGER NOT NULL DEFAULT 0,
+                            updated_at_ms INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS ambient_notes (
+                            id TEXT PRIMARY KEY,
+                            title TEXT NOT NULL,
+                            template_id TEXT NOT NULL,
+                            template_name TEXT NOT NULL,
+                            patient_info_json TEXT NOT NULL,
+                            sections_json TEXT NOT NULL,
+                            raw_transcript TEXT NOT NULL DEFAULT '',
+                            audio_file_path TEXT,
+                            audio_duration_seconds REAL NOT NULL DEFAULT 0,
+                            created_at_ms INTEGER NOT NULL,
+                            updated_at_ms INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_ambient_templates_updated ON ambient_templates(is_built_in DESC, updated_at_ms DESC)")
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_ambient_notes_updated ON ambient_notes(updated_at_ms DESC)")
                 }
 
                 ensureConversationCompactionColumns(conn)
                 ensurePubMedColumns(conn)
+                seedBuiltInTemplatesIfNeeded(conn)
                 migrateLegacySettingsIfNeeded(conn)
             }
             initialized = true
@@ -519,6 +561,314 @@ object AiraDatabase {
                 } catch (e: Exception) {
                     conn.rollback()
                     throw e
+                }
+            }
+        }
+    }
+
+    private fun seedBuiltInTemplatesIfNeeded(conn: Connection) {
+        val exists = conn.prepareStatement("SELECT 1 FROM ambient_templates WHERE id = ? LIMIT 1").use { ps ->
+            ps.setString(1, BUILT_IN_SOAP_TEMPLATE_ID)
+            ps.executeQuery().use { rs -> rs.next() }
+        }
+        if (exists) return
+        val soap = builtInSoapTemplate(nowMs = System.currentTimeMillis())
+        upsertTemplateInternal(conn, soap)
+    }
+
+    private fun upsertTemplateInternal(conn: Connection, template: NoteTemplate) {
+        conn.prepareStatement(
+            """
+            INSERT INTO ambient_templates(id, name, description, sections_json, schema_json, is_built_in, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                sections_json = excluded.sections_json,
+                schema_json = excluded.schema_json,
+                is_built_in = excluded.is_built_in,
+                updated_at_ms = excluded.updated_at_ms
+            """.trimIndent(),
+        ).use { ps ->
+            ps.setString(1, template.id)
+            ps.setString(2, template.name)
+            ps.setString(3, template.description)
+            ps.setString(4, json.encodeToString(ListSerializer(TemplateSection.serializer()), template.sections))
+            ps.setString(5, template.schemaJson)
+            ps.setInt(6, if (template.isBuiltIn) 1 else 0)
+            ps.setLong(7, template.updatedAtMs)
+            ps.executeUpdate()
+        }
+    }
+
+    fun listAmbientTemplates(query: String, page: Int, pageSize: Int): PagedResult<NoteTemplate> = synchronized(lock) {
+        runCatching {
+            ensureInitialized()
+            val trimmed = query.trim()
+            val safePageSize = pageSize.coerceIn(1, 100)
+            val safePage = page.coerceAtLeast(0)
+            val hasQuery = trimmed.isNotEmpty()
+            val likePattern = "%$trimmed%"
+
+            openConnection().use { conn ->
+                val countSql = if (hasQuery) {
+                    "SELECT COUNT(*) FROM ambient_templates WHERE name LIKE ? OR description LIKE ?"
+                } else {
+                    "SELECT COUNT(*) FROM ambient_templates"
+                }
+                val totalCount = conn.prepareStatement(countSql).use { ps ->
+                    if (hasQuery) {
+                        ps.setString(1, likePattern)
+                        ps.setString(2, likePattern)
+                    }
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+                }
+
+                val listSql = if (hasQuery) {
+                    """
+                    SELECT id, name, description, sections_json, schema_json, is_built_in, updated_at_ms
+                    FROM ambient_templates
+                    WHERE name LIKE ? OR description LIKE ?
+                    ORDER BY is_built_in DESC, updated_at_ms DESC
+                    LIMIT ? OFFSET ?
+                    """.trimIndent()
+                } else {
+                    """
+                    SELECT id, name, description, sections_json, schema_json, is_built_in, updated_at_ms
+                    FROM ambient_templates
+                    ORDER BY is_built_in DESC, updated_at_ms DESC
+                    LIMIT ? OFFSET ?
+                    """.trimIndent()
+                }
+                val items = mutableListOf<NoteTemplate>()
+                conn.prepareStatement(listSql).use { ps ->
+                    var idx = 1
+                    if (hasQuery) {
+                        ps.setString(idx++, likePattern)
+                        ps.setString(idx++, likePattern)
+                    }
+                    ps.setInt(idx++, safePageSize)
+                    ps.setInt(idx, safePage * safePageSize)
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val sections = runCatching {
+                                json.decodeFromString(
+                                    ListSerializer(TemplateSection.serializer()),
+                                    rs.getString("sections_json"),
+                                )
+                            }.getOrDefault(emptyList())
+                            items += NoteTemplate(
+                                id = rs.getString("id"),
+                                name = rs.getString("name"),
+                                description = rs.getString("description"),
+                                sections = sections,
+                                schemaJson = rs.getString("schema_json"),
+                                isBuiltIn = rs.getInt("is_built_in") != 0,
+                                updatedAtMs = rs.getLong("updated_at_ms"),
+                            )
+                        }
+                    }
+                }
+                PagedResult(
+                    items = items,
+                    totalCount = totalCount,
+                    page = safePage,
+                    pageSize = safePageSize,
+                )
+            }
+        }.getOrDefault(PagedResult(page = page.coerceAtLeast(0), pageSize = pageSize.coerceAtLeast(1)))
+    }
+
+    fun upsertAmbientTemplate(template: NoteTemplate) = synchronized(lock) {
+        if (template.isBuiltIn && template.id == BUILT_IN_SOAP_TEMPLATE_ID) {
+            return@synchronized
+        }
+        runCatching {
+            ensureInitialized()
+            openConnection().use { conn ->
+                upsertTemplateInternal(conn, template)
+            }
+        }
+    }
+
+    fun deleteAmbientTemplate(templateId: String) = synchronized(lock) {
+        if (templateId == BUILT_IN_SOAP_TEMPLATE_ID) return@synchronized
+        runCatching {
+            ensureInitialized()
+            openConnection().use { conn ->
+                conn.prepareStatement("DELETE FROM ambient_templates WHERE id = ? AND is_built_in = 0").use { ps ->
+                    ps.setString(1, templateId)
+                    ps.executeUpdate()
+                }
+            }
+        }
+    }
+
+    private fun readAmbientNoteRow(rs: java.sql.ResultSet): AmbientNote {
+        val patientInfo = runCatching {
+            json.decodeFromString(PatientInfo.serializer(), rs.getString("patient_info_json"))
+        }.getOrDefault(PatientInfo())
+        val sections = runCatching {
+            json.decodeFromString(
+                ListSerializer(NoteSectionValue.serializer()),
+                rs.getString("sections_json"),
+            )
+        }.getOrDefault(emptyList())
+        return AmbientNote(
+            id = rs.getString("id"),
+            title = rs.getString("title"),
+            templateId = rs.getString("template_id"),
+            templateName = rs.getString("template_name"),
+            patientInfo = patientInfo,
+            sections = sections,
+            rawTranscript = rs.getString("raw_transcript"),
+            audioFilePath = rs.getString("audio_file_path"),
+            audioDurationSeconds = rs.getDouble("audio_duration_seconds"),
+            createdAtMs = rs.getLong("created_at_ms"),
+            updatedAtMs = rs.getLong("updated_at_ms"),
+        )
+    }
+
+    fun listAmbientNotes(query: String, page: Int, pageSize: Int): PagedResult<AmbientNote> = synchronized(lock) {
+        runCatching {
+            ensureInitialized()
+            val trimmed = query.trim()
+            val safePageSize = pageSize.coerceIn(1, 100)
+            val safePage = page.coerceAtLeast(0)
+            val hasQuery = trimmed.isNotEmpty()
+            val likePattern = "%$trimmed%"
+
+            openConnection().use { conn ->
+                val countSql = if (hasQuery) {
+                    "SELECT COUNT(*) FROM ambient_notes WHERE title LIKE ? OR template_name LIKE ? OR patient_info_json LIKE ? OR raw_transcript LIKE ?"
+                } else {
+                    "SELECT COUNT(*) FROM ambient_notes"
+                }
+                val totalCount = conn.prepareStatement(countSql).use { ps ->
+                    if (hasQuery) {
+                        ps.setString(1, likePattern)
+                        ps.setString(2, likePattern)
+                        ps.setString(3, likePattern)
+                        ps.setString(4, likePattern)
+                    }
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+                }
+
+                val listSql = if (hasQuery) {
+                    """
+                    SELECT id, title, template_id, template_name, patient_info_json, sections_json,
+                           raw_transcript, audio_file_path, audio_duration_seconds, created_at_ms, updated_at_ms
+                    FROM ambient_notes
+                    WHERE title LIKE ? OR template_name LIKE ? OR patient_info_json LIKE ? OR raw_transcript LIKE ?
+                    ORDER BY updated_at_ms DESC
+                    LIMIT ? OFFSET ?
+                    """.trimIndent()
+                } else {
+                    """
+                    SELECT id, title, template_id, template_name, patient_info_json, sections_json,
+                           raw_transcript, audio_file_path, audio_duration_seconds, created_at_ms, updated_at_ms
+                    FROM ambient_notes
+                    ORDER BY updated_at_ms DESC
+                    LIMIT ? OFFSET ?
+                    """.trimIndent()
+                }
+                val items = mutableListOf<AmbientNote>()
+                conn.prepareStatement(listSql).use { ps ->
+                    var idx = 1
+                    if (hasQuery) {
+                        ps.setString(idx++, likePattern)
+                        ps.setString(idx++, likePattern)
+                        ps.setString(idx++, likePattern)
+                        ps.setString(idx++, likePattern)
+                    }
+                    ps.setInt(idx++, safePageSize)
+                    ps.setInt(idx, safePage * safePageSize)
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            items += readAmbientNoteRow(rs)
+                        }
+                    }
+                }
+                PagedResult(
+                    items = items,
+                    totalCount = totalCount,
+                    page = safePage,
+                    pageSize = safePageSize,
+                )
+            }
+        }.getOrDefault(PagedResult(page = page.coerceAtLeast(0), pageSize = pageSize.coerceAtLeast(1)))
+    }
+
+    fun getAmbientNote(noteId: String): AmbientNote? = synchronized(lock) {
+        runCatching {
+            ensureInitialized()
+            openConnection().use { conn ->
+                conn.prepareStatement(
+                    """
+                    SELECT id, title, template_id, template_name, patient_info_json, sections_json,
+                           raw_transcript, audio_file_path, audio_duration_seconds, created_at_ms, updated_at_ms
+                    FROM ambient_notes
+                    WHERE id = ?
+                    LIMIT 1
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, noteId)
+                    ps.executeQuery().use { rs -> if (rs.next()) readAmbientNoteRow(rs) else null }
+                }
+            }
+        }.getOrNull()
+    }
+
+    fun upsertAmbientNote(note: AmbientNote) = synchronized(lock) {
+        runCatching {
+            ensureInitialized()
+            openConnection().use { conn ->
+                conn.prepareStatement(
+                    """
+                    INSERT INTO ambient_notes(
+                        id, title, template_id, template_name, patient_info_json, sections_json,
+                        raw_transcript, audio_file_path, audio_duration_seconds, created_at_ms, updated_at_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        template_id = excluded.template_id,
+                        template_name = excluded.template_name,
+                        patient_info_json = excluded.patient_info_json,
+                        sections_json = excluded.sections_json,
+                        raw_transcript = excluded.raw_transcript,
+                        audio_file_path = excluded.audio_file_path,
+                        audio_duration_seconds = excluded.audio_duration_seconds,
+                        updated_at_ms = excluded.updated_at_ms
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, note.id)
+                    ps.setString(2, note.title)
+                    ps.setString(3, note.templateId)
+                    ps.setString(4, note.templateName)
+                    ps.setString(5, json.encodeToString(PatientInfo.serializer(), note.patientInfo))
+                    ps.setString(6, json.encodeToString(ListSerializer(NoteSectionValue.serializer()), note.sections))
+                    ps.setString(7, note.rawTranscript)
+                    if (!note.audioFilePath.isNullOrBlank()) {
+                        ps.setString(8, note.audioFilePath)
+                    } else {
+                        ps.setNull(8, Types.VARCHAR)
+                    }
+                    ps.setDouble(9, note.audioDurationSeconds)
+                    ps.setLong(10, note.createdAtMs)
+                    ps.setLong(11, note.updatedAtMs)
+                    ps.executeUpdate()
+                }
+            }
+        }
+    }
+
+    fun deleteAmbientNote(noteId: String) = synchronized(lock) {
+        runCatching {
+            ensureInitialized()
+            openConnection().use { conn ->
+                conn.prepareStatement("DELETE FROM ambient_notes WHERE id = ?").use { ps ->
+                    ps.setString(1, noteId)
+                    ps.executeUpdate()
                 }
             }
         }

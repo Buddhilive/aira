@@ -308,6 +308,7 @@ data class AppSettings(
     val backend: InferenceBackend = InferenceBackend.AUTO,
     val contextLengthTokens: Int = DEFAULT_CONTEXT_LENGTH_TOKENS,
     val systemPrompt: String = DEFAULT_AIRA_SYSTEM_PROMPT,
+    val retainAmbientAudio: Boolean = false,
 )
 
 @Serializable

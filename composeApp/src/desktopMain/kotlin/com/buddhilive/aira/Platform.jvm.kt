@@ -1,10 +1,13 @@
 package com.buddhilive.aira
 
+import com.buddhilive.aira.audio.AmbientAudioManager
 import com.buddhilive.aira.data.AiraDatabase
+import com.buddhilive.aira.model.AmbientNote
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.AttachmentKind
 import com.buddhilive.aira.model.AttachmentPickResult
+import com.buddhilive.aira.model.AudioInputDevice
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.MAX_ATTACHMENTS_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_AUDIO_DURATION_SECONDS
@@ -12,6 +15,8 @@ import com.buddhilive.aira.model.MAX_AUDIO_FILE_BYTES
 import com.buddhilive.aira.model.MAX_AUDIO_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_IMAGES_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_IMAGE_FILE_BYTES
+import com.buddhilive.aira.model.NoteTemplate
+import com.buddhilive.aira.model.PagedResult
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.PubMedKeyValidationResult
 import com.buddhilive.aira.model.PubMedSearchResult
@@ -254,3 +259,78 @@ actual suspend fun searchPubMed(
 
 actual suspend fun validatePubMedApiKey(apiKey: String): PubMedKeyValidationResult =
     PubMedClient.validateApiKey(apiKey)
+
+// Ambient Scriber — Persistence
+actual fun listAmbientTemplates(query: String, page: Int, pageSize: Int): PagedResult<NoteTemplate> =
+    AiraDatabase.listAmbientTemplates(query, page, pageSize)
+
+actual fun upsertAmbientTemplate(template: NoteTemplate) {
+    AiraDatabase.upsertAmbientTemplate(template)
+}
+
+actual fun deleteAmbientTemplate(templateId: String) {
+    AiraDatabase.deleteAmbientTemplate(templateId)
+}
+
+actual fun listAmbientNotes(query: String, page: Int, pageSize: Int): PagedResult<AmbientNote> =
+    AiraDatabase.listAmbientNotes(query, page, pageSize)
+
+actual fun getAmbientNote(noteId: String): AmbientNote? =
+    AiraDatabase.getAmbientNote(noteId)
+
+actual fun upsertAmbientNote(note: AmbientNote) {
+    AiraDatabase.upsertAmbientNote(note)
+}
+
+actual fun deleteAmbientNote(noteId: String) {
+    AiraDatabase.deleteAmbientNote(noteId)
+}
+
+// Ambient Scriber — Audio Recording & Playback
+actual fun listAudioInputDevices(): List<AudioInputDevice> =
+    AmbientAudioManager.listInputDevices()
+
+actual fun startAudioRecording(deviceId: String?): Result<String> =
+    AmbientAudioManager.startRecording(deviceId)
+
+actual fun pauseAudioRecording() = AmbientAudioManager.pauseRecording()
+
+actual fun resumeAudioRecording() = AmbientAudioManager.resumeRecording()
+
+actual fun stopAudioRecording(): Pair<String, Double>? = AmbientAudioManager.stopRecording()
+
+actual fun discardAudioRecording() {
+    AmbientAudioManager.discardRecording()
+}
+
+actual fun getAudioRecordingAmplitude(): Float = AmbientAudioManager.getAmplitude()
+
+actual fun copyAudioToAmbientStorage(noteId: String, tempWavPath: String): String? =
+    AmbientAudioManager.copyToStorage(noteId, tempWavPath)
+
+actual fun deleteAmbientAudioFile(path: String) = AmbientAudioManager.deleteFile(path)
+
+actual fun ambientAudioExists(path: String): Boolean = AmbientAudioManager.exists(path)
+
+actual fun playAmbientAudio(path: String, onFinished: () -> Unit): Result<Unit> =
+    AmbientAudioManager.playAudio(path, onFinished)
+
+actual fun stopAmbientAudioPlayback() = AmbientAudioManager.stopPlayback()
+
+// Ambient Scriber — Chunking
+actual suspend fun splitWavIntoChunks(wavPath: String, maxChunkSeconds: Double): List<String> =
+    AmbientAudioManager.splitWavIntoChunks(wavPath, maxChunkSeconds)
+
+actual fun cleanupTempAudioFiles(paths: List<String>) =
+    AmbientAudioManager.cleanupTempFiles(paths)
+
+// Utilities
+actual fun copyTextToClipboard(text: String) {
+    runCatching {
+        val clipboard = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+        val selection = java.awt.datatransfer.StringSelection(text)
+        clipboard.setContents(selection, selection)
+    }
+}
+
+actual fun currentDateIso(): String = java.time.LocalDate.now().toString()

@@ -253,8 +253,10 @@ class ChatStateHolder(
             }
         }
 
+    var externalEngineBusy by mutableStateOf(false)
+
     val isComposerInputEnabled: Boolean
-        get() = isModelReady && !isCompacting && compactionError?.isOverLimit != true
+        get() = isModelReady && !isCompacting && !externalEngineBusy && compactionError?.isOverLimit != true
 
     val isModelReady: Boolean
         get() = modelDownloadStatus == ModelDownloadStatus.READY && installedModelFilename != null
@@ -435,6 +437,13 @@ class ChatStateHolder(
     fun reloadEngine() {
         if (!isModelReady) return
         ensureEngineInitialized(forceReload = true)
+    }
+
+    fun ensureEngineReadyForExternalTask() {
+        if (!isModelReady) return
+        if (engineStatus != EngineStatus.READY && engineStatus != EngineStatus.LOADING) {
+            ensureEngineInitialized(forceReload = false)
+        }
     }
 
     private fun unloadEngine() {
@@ -1287,6 +1296,12 @@ class ChatStateHolder(
     fun updateThinkingEnabled(enabled: Boolean) {
         if (settings.thinkingEnabled == enabled) return
         settings = settings.copy(thinkingEnabled = enabled)
+        persistSettings()
+    }
+
+    fun updateRetainAmbientAudio(enabled: Boolean) {
+        if (settings.retainAmbientAudio == enabled) return
+        settings = settings.copy(retainAmbientAudio = enabled)
         persistSettings()
     }
 

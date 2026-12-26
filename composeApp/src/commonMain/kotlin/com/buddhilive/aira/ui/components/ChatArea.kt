@@ -77,6 +77,8 @@ fun ChatTopBar(
     usedCpuFallback: Boolean,
     showDownloadPill: Boolean,
     onOpenSettings: () -> Unit,
+    ambientPillText: String? = null,
+    onClickAmbientPill: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isModelReady = downloadStatus == ModelDownloadStatus.READY
@@ -131,17 +133,50 @@ fun ChatTopBar(
                 modifier = Modifier.weight(1f),
             )
 
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (isDownloading && showDownloadPill) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onOpenSettings),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (!ambientPillText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onClickAmbientPill),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                            Text(
+                                text = ambientPillText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isDownloading && showDownloadPill) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onOpenSettings),
+                ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -164,6 +199,7 @@ fun ChatTopBar(
                         },
                     )
                 }
+            }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

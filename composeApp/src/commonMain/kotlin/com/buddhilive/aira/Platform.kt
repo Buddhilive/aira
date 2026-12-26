@@ -1,8 +1,10 @@
 package com.buddhilive.aira
 
+import com.buddhilive.aira.model.AmbientNote
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.AttachmentPickResult
+import com.buddhilive.aira.model.AudioInputDevice
 import com.buddhilive.aira.model.Conversation
 import com.buddhilive.aira.model.DownloadProgressSnapshot
 import com.buddhilive.aira.model.EngineInitResult
@@ -10,6 +12,8 @@ import com.buddhilive.aira.model.GenerationRequest
 import com.buddhilive.aira.model.InferenceConfigSnapshot
 import com.buddhilive.aira.model.LocalModelState
 import com.buddhilive.aira.model.ModelDownloadResult
+import com.buddhilive.aira.model.NoteTemplate
+import com.buddhilive.aira.model.PagedResult
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.PubMedKeyValidationResult
 import com.buddhilive.aira.model.PubMedSearchResult
@@ -108,3 +112,39 @@ expect fun closeInferenceEngine()
 expect suspend fun analyzeSystemHardware(): SystemHardwareInfo
 
 expect fun refreshAvailableRamBytes(): Long?
+
+// Ambient Scriber — Persistence
+expect fun listAmbientTemplates(query: String, page: Int, pageSize: Int): PagedResult<NoteTemplate>
+expect fun upsertAmbientTemplate(template: NoteTemplate)
+expect fun deleteAmbientTemplate(templateId: String)
+
+expect fun listAmbientNotes(query: String, page: Int, pageSize: Int): PagedResult<AmbientNote>
+expect fun getAmbientNote(noteId: String): AmbientNote?
+expect fun upsertAmbientNote(note: AmbientNote)
+expect fun deleteAmbientNote(noteId: String)
+
+// Ambient Scriber — Audio Recording & Playback
+expect fun listAudioInputDevices(): List<AudioInputDevice>
+expect fun startAudioRecording(deviceId: String?): Result<String>
+expect fun pauseAudioRecording()
+expect fun resumeAudioRecording()
+expect fun stopAudioRecording(): Pair<String, Double>?
+expect fun discardAudioRecording()
+expect fun getAudioRecordingAmplitude(): Float
+expect fun copyAudioToAmbientStorage(noteId: String, tempWavPath: String): String?
+expect fun deleteAmbientAudioFile(path: String)
+expect fun ambientAudioExists(path: String): Boolean
+expect fun playAmbientAudio(path: String, onFinished: () -> Unit): Result<Unit>
+expect fun stopAmbientAudioPlayback()
+
+// Ambient Scriber — Chunking & Inference
+expect suspend fun splitWavIntoChunks(wavPath: String, maxChunkSeconds: Double): List<String>
+expect fun cleanupTempAudioFiles(paths: List<String>)
+expect suspend fun transcribeAudioChunk(wavPath: String, prompt: String): String
+expect fun cancelActiveTranscription()
+expect suspend fun generateStructuredAmbientNote(systemPrompt: String, prompt: String): String
+expect fun cancelActiveAmbientGeneration()
+
+// Utilities
+expect fun copyTextToClipboard(text: String)
+expect fun currentDateIso(): String

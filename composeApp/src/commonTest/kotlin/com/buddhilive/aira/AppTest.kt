@@ -1,6 +1,7 @@
 package com.buddhilive.aira
 
 import com.buddhilive.aira.data.MockData
+import com.buddhilive.aira.model.AmbientNote
 import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.AttachmentKind
 import com.buddhilive.aira.model.ChatMessage
@@ -14,15 +15,18 @@ import com.buddhilive.aira.model.MessageRole
 import com.buddhilive.aira.model.SystemHardwareInfo
 import com.buddhilive.aira.model.buildCompactionChunks
 import com.buddhilive.aira.model.buildCompactionPrompt
+import com.buddhilive.aira.model.builtInSoapTemplate
 import com.buddhilive.aira.model.estimateConversationContextTokens
 import com.buddhilive.aira.model.estimateTextTokens
 import com.buddhilive.aira.model.evaluateSystemFeasibility
+import com.buddhilive.aira.model.formatAmbientNoteAsMarkdown
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.model.formatDuration
 import com.buddhilive.aira.model.formatEta
 import com.buddhilive.aira.model.formatSpeed
 import com.buddhilive.aira.model.formatTokenCount
 import com.buddhilive.aira.model.messagesAfterCutoff
+import com.buddhilive.aira.model.parseGeneratedNoteJson
 import com.buddhilive.aira.ui.components.MarkdownBlock
 import com.buddhilive.aira.ui.components.parseMarkdownBlocks
 import kotlin.test.Test
@@ -263,5 +267,60 @@ class AppTest {
         )
         assertTrue(apple.gpuBackendFeasible)
         assertEquals(ContextLengthOption.CTX_16K, apple.maxContextOption(InferenceBackend.GPU))
+    }
+
+    @Test
+    fun ambientSoapSchemaParsingAndMarkdownFormatting() {
+        val soap = builtInSoapTemplate(nowMs = 100L)
+        assertTrue(soap.isBuiltIn)
+        assertEquals(4, soap.sections.size)
+        assertTrue(soap.schemaJson.contains("\"patient_info\""))
+        assertTrue(soap.schemaJson.contains("\"subjective\""))
+        assertTrue(soap.schemaJson.contains("\"plan\""))
+
+        val rawModelOutput = """
+            ```json
+            {
+              "note_title": "Acute Bronchitis Follow-up",
+              "patient_info": {
+                "name": "Jane Doe",
+                "age_or_dob": "42",
+                "sex_gender": "Female",
+                "patient_id": "MRN-1042",
+                "encounter_date": ""
+              },
+              "subjective": "Persistent dry cough for 5 days.",
+              "objective": [{"key": "BP", "value": "120/78"}],
+              "assessment": ["Viral acute bronchitis"],
+              "plan": [{"label": "Rest and hydration", "checked": false}]
+            }
+            ```
+        """.trimIndent()
+
+        val parsed = parseGeneratedNoteJson(rawModelOutput, soap, "2026-12-26").getOrThrow()
+        assertEquals("Acute Bronchitis Follow-up", parsed.title)
+        assertEquals("Jane Doe", parsed.patientInfo.name)
+        assertEquals("2026-12-26", parsed.patientInfo.encounterDate)
+        assertEquals("Persistent dry cough for 5 days.", parsed.sections[0].textValue)
+        assertEquals("BP", parsed.sections[1].kvPairs.first().key)
+        assertEquals("Viral acute bronchitis", parsed.sections[2].listItems.first())
+        assertEquals("Rest and hydration", parsed.sections[3].checklistItems.first().label)
+
+        val md = formatAmbientNoteAsMarkdown(
+            AmbientNote(
+                id = "n1",
+                title = parsed.title,
+                templateId = soap.id,
+                templateName = soap.name,
+                patientInfo = parsed.patientInfo,
+                sections = parsed.sections,
+                rawTranscript = "Sample transcript",
+            ),
+        )
+        assertTrue(md.contains("# Acute Bronchitis Follow-up"))
+        assertTrue(md.contains("**Patient:** Jane Doe"))
+        assertTrue(md.contains("## Subjective"))
+        assertTrue(md.contains("- **BP:** 120/78"))
+        assertTrue(md.contains("- [ ] Rest and hydration"))
     }
 }

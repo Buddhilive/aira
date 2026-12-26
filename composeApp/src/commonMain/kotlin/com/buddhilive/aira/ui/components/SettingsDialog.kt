@@ -134,6 +134,7 @@ fun SettingsDialog(
     onCancelModelDownload: () -> Unit,
     onRemoveModel: () -> Unit,
     onClearAllChats: () -> Unit,
+    onRetainAmbientAudioChange: (Boolean) -> Unit = {},
 ) {
     var showToken by remember { mutableStateOf(false) }
     var showPubMedKey by remember { mutableStateOf(false) }
@@ -693,7 +694,22 @@ fun SettingsDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    // 4. About / Runtime Environment
+                    // 4. Ambient Scriber
+                    SettingsSection(
+                        icon = Icons.Outlined.Memory,
+                        title = "Ambient Scriber",
+                    ) {
+                        SettingToggleRow(
+                            title = "Retain audio recordings after saving",
+                            subtitle = "Off by default to save space and minimize stored audio. When enabled, WAV recordings are kept in ~/.aira/ambient_audio/ and deleted with the note.",
+                            checked = settings.retainAmbientAudio,
+                            onCheckedChange = onRetainAmbientAudioChange,
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 5. About / Runtime Environment
                     SettingsSection(
                         icon = Icons.Outlined.Info,
                         title = "About & Runtime Environment",

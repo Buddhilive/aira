@@ -15,18 +15,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.buddhilive.aira.model.AppDestination
 import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.formatBytes
+import com.buddhilive.aira.state.AmbientStateHolder
 import com.buddhilive.aira.state.ChatStateHolder
+import com.buddhilive.aira.ui.components.AmbientScreen
 import com.buddhilive.aira.ui.components.ChatComposer
 import com.buddhilive.aira.ui.components.ChatMessageArea
 import com.buddhilive.aira.ui.components.ChatTopBar
 import com.buddhilive.aira.ui.components.ModelRequiredBanner
 import com.buddhilive.aira.ui.components.SettingsDialog
 import com.buddhilive.aira.ui.components.Sidebar
+import com.buddhilive.aira.ui.components.TemplatesScreen
 import com.buddhilive.aira.ui.theme.AiraTheme
 
 @Composable
@@ -38,6 +47,24 @@ fun App(
 ) {
     val scope = rememberCoroutineScope()
     val state = stateHolder ?: remember { ChatStateHolder(scope) }
+    val ambient = remember(state) {
+        AmbientStateHolder(
+            scope = scope,
+            isModelReadyProvider = { state.isModelReady },
+            isEngineBusyInChatProvider = { state.isStreaming || state.isCompacting },
+            retainAudioProvider = { state.settings.retainAmbientAudio },
+            ensureEngineReadyAction = { state.ensureEngineReadyForExternalTask() },
+        )
+    }
+    var activeDestination by remember { mutableStateOf(AppDestination.CHAT) }
+
+    LaunchedEffect(ambient.isUsingEngine) {
+        state.externalEngineBusy = ambient.isUsingEngine
+    }
+    DisposableEffect(ambient) {
+        onDispose { ambient.dispose() }
+    }
+
     val platform = remember { getPlatform() }
     val systemDark = isSystemInDarkTheme()
 
@@ -56,10 +83,25 @@ fun App(
                 Sidebar(
                     conversations = state.sortedConversations,
                     activeConversationId = state.activeConversationId,
+                    activeDestination = activeDestination,
                     collapsed = state.sidebarCollapsed,
                     onToggleCollapse = state::toggleSidebar,
-                    onNewChat = state::startNewChat,
-                    onSelectConversation = state::selectConversation,
+                    onNewChat = {
+                        activeDestination = AppDestination.CHAT
+                        state.startNewChat()
+                    },
+                    onOpenAmbient = {
+                        activeDestination = AppDestination.AMBIENT
+                        ambient.refreshNotes()
+                    },
+                    onOpenTemplates = {
+                        activeDestination = AppDestination.TEMPLATES
+                        ambient.refreshTemplates()
+                    },
+                    onSelectConversation = { id ->
+                        activeDestination = AppDestination.CHAT
+                        state.selectConversation(id)
+                    },
                     onRenameConversation = state::renameConversation,
                     onDeleteConversation = state::deleteConversation,
                     onOpenSettings = state::openSettings,
@@ -74,8 +116,13 @@ fun App(
                         .background(MaterialTheme.colorScheme.background),
                 ) {
                     val active = state.activeConversation
+                    val topBarTitle = when (activeDestination) {
+                        AppDestination.CHAT -> active?.title ?: "New Chat"
+                        AppDestination.AMBIENT -> "Ambient Scriber"
+                        AppDestination.TEMPLATES -> "Templates"
+                    }
                     ChatTopBar(
-                        title = active?.title ?: "New Chat",
+                        title = topBarTitle,
                         downloadStatus = state.modelDownloadStatus,
                         downloadProgress = state.modelDownloadProgress,
                         engineStatus = state.engineStatus,
@@ -83,9 +130,11 @@ fun App(
                         usedCpuFallback = state.usedCpuFallback,
                         showDownloadPill = !state.showSettingsDialog,
                         onOpenSettings = state::openSettings,
+                        ambientPillText = if (activeDestination != AppDestination.AMBIENT) ambient.statusPillLabel else null,
+                        onClickAmbientPill = { activeDestination = AppDestination.AMBIENT },
                     )
 
-                    if (!state.isModelReady) {
+                    if (!state.isModelReady && activeDestination == AppDestination.CHAT) {
                         ModelRequiredBanner(
                             downloadStatus = state.modelDownloadStatus,
                             downloadProgress = state.modelDownloadProgress,
@@ -98,46 +147,68 @@ fun App(
                         )
                     }
 
-                    ChatMessageArea(
-                        conversationId = active?.id,
-                        messages = active?.messages.orEmpty(),
-                        streamingMessageId = state.streamingMessageId,
-                        isSearchingPubMed = state.isSearchingPubMed,
-                        isModelReady = state.isModelReady,
-                        compactionCutoffMessageId = active?.compaction?.cutoffMessageId,
-                        onSelectPrompt = state::sendPromptText,
-                        onRegenerate = state::regenerateLastResponse,
-                        onOpenSettings = state::openSettings,
-                        modifier = Modifier.weight(1f),
-                    )
+                    when (activeDestination) {
+                        AppDestination.CHAT -> {
+                            ChatMessageArea(
+                                conversationId = active?.id,
+                                messages = active?.messages.orEmpty(),
+                                streamingMessageId = state.streamingMessageId,
+                                isSearchingPubMed = state.isSearchingPubMed,
+                                isModelReady = state.isModelReady,
+                                compactionCutoffMessageId = active?.compaction?.cutoffMessageId,
+                                onSelectPrompt = state::sendPromptText,
+                                onRegenerate = state::regenerateLastResponse,
+                                onOpenSettings = state::openSettings,
+                                modifier = Modifier.weight(1f),
+                            )
 
-                    ChatComposer(
-                        inputText = state.inputText,
-                        attachments = state.pendingAttachments,
-                        attachmentErrors = state.attachmentErrors,
-                        thinkingEnabled = state.settings.thinkingEnabled,
-                        pubmedEnabled = state.activePubMedEnabled,
-                        isStreaming = state.isStreaming,
-                        enabled = state.isComposerInputEnabled,
-                        isModelReady = state.isModelReady,
-                        contextUsage = state.contextUsage,
-                        isCompacting = state.isCompacting,
-                        compactionProgressText = state.compactionProgressText,
-                        compactionError = state.compactionError,
-                        canCompactNow = state.canCompactNow,
-                        onInputChange = state::updateInput,
-                        onToggleThinking = { state.updateThinkingEnabled(!state.settings.thinkingEnabled) },
-                        onTogglePubMed = state::togglePubMedEnabled,
-                        onPickAttachments = state::attachFilesFromPicker,
-                        onRemoveAttachment = state::removePendingAttachment,
-                        onDismissAttachmentErrors = state::dismissAttachmentErrors,
-                        onCompactNow = state::compactActiveConversationNow,
-                        onRetryCompaction = state::retryCompaction,
-                        onDismissCompactionError = state::dismissCompactionError,
-                        onOpenSettings = state::openSettings,
-                        onSend = state::sendCurrentMessage,
-                        onStop = state::stopStreaming,
-                    )
+                            ChatComposer(
+                                inputText = state.inputText,
+                                attachments = state.pendingAttachments,
+                                attachmentErrors = state.attachmentErrors,
+                                thinkingEnabled = state.settings.thinkingEnabled,
+                                pubmedEnabled = state.activePubMedEnabled,
+                                isStreaming = state.isStreaming,
+                                enabled = state.isComposerInputEnabled,
+                                isModelReady = state.isModelReady,
+                                contextUsage = state.contextUsage,
+                                isCompacting = state.isCompacting,
+                                compactionProgressText = if (ambient.isUsingEngine) {
+                                    "Ambient Scriber is using MedGemma 2…"
+                                } else {
+                                    state.compactionProgressText
+                                },
+                                compactionError = state.compactionError,
+                                canCompactNow = state.canCompactNow,
+                                onInputChange = state::updateInput,
+                                onToggleThinking = { state.updateThinkingEnabled(!state.settings.thinkingEnabled) },
+                                onTogglePubMed = state::togglePubMedEnabled,
+                                onPickAttachments = state::attachFilesFromPicker,
+                                onRemoveAttachment = state::removePendingAttachment,
+                                onDismissAttachmentErrors = state::dismissAttachmentErrors,
+                                onCompactNow = state::compactActiveConversationNow,
+                                onRetryCompaction = state::retryCompaction,
+                                onDismissCompactionError = state::dismissCompactionError,
+                                onOpenSettings = state::openSettings,
+                                onSend = state::sendCurrentMessage,
+                                onStop = state::stopStreaming,
+                            )
+                        }
+                        AppDestination.AMBIENT -> {
+                            AmbientScreen(
+                                ambient = ambient,
+                                isModelReady = state.isModelReady,
+                                onOpenSettings = state::openSettings,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        AppDestination.TEMPLATES -> {
+                            TemplatesScreen(
+                                ambient = ambient,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -184,6 +255,7 @@ fun App(
                     onCancelModelDownload = state::cancelModelDownload,
                     onRemoveModel = state::removeModel,
                     onClearAllChats = state::clearAllChats,
+                    onRetainAmbientAudioChange = state::updateRetainAmbientAudio,
                 )
             }
 

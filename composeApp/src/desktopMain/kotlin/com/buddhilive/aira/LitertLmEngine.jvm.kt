@@ -48,6 +48,8 @@ private object LitertLmManager {
 
     var activeCompactionConversation: Conversation? = null
     var activePubMedQueryConversation: Conversation? = null
+    var activeTranscriptionConversation: Conversation? = null
+    var activeAmbientGenConversation: Conversation? = null
 
     @Volatile
     var cancelRequested: Boolean = false
@@ -57,6 +59,12 @@ private object LitertLmManager {
 
     @Volatile
     var pubMedQueryCancelRequested: Boolean = false
+
+    @Volatile
+    var transcriptionCancelRequested: Boolean = false
+
+    @Volatile
+    var ambientGenCancelRequested: Boolean = false
 
     @Volatile
     var windowsDxcLoaded: Boolean = false
@@ -104,7 +112,19 @@ private object LitertLmManager {
         activePubMedQueryConversation = null
     }
 
+    fun closeTranscriptionConversationLocked() {
+        runCatching { activeTranscriptionConversation?.close() }
+        activeTranscriptionConversation = null
+    }
+
+    fun closeAmbientGenConversationLocked() {
+        runCatching { activeAmbientGenConversation?.close() }
+        activeAmbientGenConversation = null
+    }
+
     fun closeAllLocked() {
+        closeAmbientGenConversationLocked()
+        closeTranscriptionConversationLocked()
         closePubMedQueryConversationLocked()
         closeCompactionConversationLocked()
         closeConversationLocked()
@@ -556,6 +576,117 @@ actual suspend fun generatePubMedQuery(
 actual fun cancelActivePubMedQuery() {
     LitertLmManager.pubMedQueryCancelRequested = true
     val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activePubMedQueryConversation }
+    runCatching { conv?.cancelProcess() }
+}
+
+actual suspend fun transcribeAudioChunk(
+    wavPath: String,
+    prompt: String,
+): String = withContext(Dispatchers.IO) {
+    LitertLmManager.transcriptionCancelRequested = false
+    val audioFile = File(wavPath)
+    if (!audioFile.exists() || !audioFile.isFile) {
+        throw IllegalArgumentException("Audio chunk not found: $wavPath")
+    }
+    val tempConv = synchronized(LitertLmManager.lock) {
+        val eng = LitertLmManager.engine
+            ?: throw IllegalStateException("Inference engine is not initialized.")
+        LitertLmManager.closeConversationLocked()
+        LitertLmManager.closeTranscriptionConversationLocked()
+        val convConfig = ConversationConfig(
+            systemInstruction = Contents.of("You are a precise clinical speech-to-text transcription system."),
+            initialMessages = emptyList(),
+            tools = emptyList(),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        eng.createConversation(convConfig).also {
+            LitertLmManager.activeTranscriptionConversation = it
+        }
+    }
+
+    try {
+        if (LitertLmManager.transcriptionCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Transcription cancelled.")
+        }
+        // Per MedGemma 2 guidance: audio AFTER text
+        val contents = Contents.of(
+            listOf(
+                Content.Text(prompt),
+                Content.AudioFile(audioFile.absolutePath),
+            ),
+        )
+        val response = tempConv.sendMessage(
+            contents = contents,
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        if (LitertLmManager.transcriptionCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Transcription cancelled.")
+        }
+        LitertLmManager.extractText(response).trim()
+    } finally {
+        synchronized(LitertLmManager.lock) {
+            if (LitertLmManager.activeTranscriptionConversation === tempConv) {
+                LitertLmManager.closeTranscriptionConversationLocked()
+            } else {
+                runCatching { tempConv.close() }
+            }
+        }
+    }
+}
+
+actual fun cancelActiveTranscription() {
+    LitertLmManager.transcriptionCancelRequested = true
+    val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeTranscriptionConversation }
+    runCatching { conv?.cancelProcess() }
+}
+
+actual suspend fun generateStructuredAmbientNote(
+    systemPrompt: String,
+    prompt: String,
+): String = withContext(Dispatchers.IO) {
+    LitertLmManager.ambientGenCancelRequested = false
+    val tempConv = synchronized(LitertLmManager.lock) {
+        val eng = LitertLmManager.engine
+            ?: throw IllegalStateException("Inference engine is not initialized.")
+        LitertLmManager.closeConversationLocked()
+        LitertLmManager.closeAmbientGenConversationLocked()
+        val convConfig = ConversationConfig(
+            systemInstruction = systemPrompt.trim().takeIf { it.isNotEmpty() }?.let { Contents.of(it) },
+            initialMessages = emptyList(),
+            tools = emptyList(),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        eng.createConversation(convConfig).also {
+            LitertLmManager.activeAmbientGenConversation = it
+        }
+    }
+
+    try {
+        if (LitertLmManager.ambientGenCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Note generation cancelled.")
+        }
+        val response = tempConv.sendMessage(
+            contents = Contents.of(prompt),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        if (LitertLmManager.ambientGenCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Note generation cancelled.")
+        }
+        LitertLmManager.extractText(response).trim()
+    } finally {
+        synchronized(LitertLmManager.lock) {
+            if (LitertLmManager.activeAmbientGenConversation === tempConv) {
+                LitertLmManager.closeAmbientGenConversationLocked()
+            } else {
+                runCatching { tempConv.close() }
+            }
+        }
+    }
+}
+
+actual fun cancelActiveAmbientGeneration() {
+    LitertLmManager.ambientGenCancelRequested = true
+    val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeAmbientGenConversation }
     runCatching { conv?.cancelProcess() }
 }
 

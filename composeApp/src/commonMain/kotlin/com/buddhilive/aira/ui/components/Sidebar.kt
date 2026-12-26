@@ -36,7 +36,9 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.buddhilive.aira.model.AppDestination
 import com.buddhilive.aira.model.Conversation
 import org.jetbrains.compose.resources.painterResource
 
@@ -71,9 +74,12 @@ import org.jetbrains.compose.resources.painterResource
 fun Sidebar(
     conversations: List<Conversation>,
     activeConversationId: String?,
+    activeDestination: AppDestination = AppDestination.CHAT,
     collapsed: Boolean,
     onToggleCollapse: () -> Unit,
     onNewChat: () -> Unit,
+    onOpenAmbient: () -> Unit = {},
+    onOpenTemplates: () -> Unit = {},
     onSelectConversation: (String) -> Unit,
     onRenameConversation: (String, String) -> Unit,
     onDeleteConversation: (String) -> Unit,
@@ -95,16 +101,22 @@ fun Sidebar(
     ) {
         if (collapsed) {
             CollapsedSidebarRail(
+                activeDestination = activeDestination,
                 onExpand = onToggleCollapse,
                 onNewChat = onNewChat,
+                onOpenAmbient = onOpenAmbient,
+                onOpenTemplates = onOpenTemplates,
                 onOpenSettings = onOpenSettings,
             )
         } else {
             ExpandedSidebarContent(
                 conversations = conversations,
                 activeConversationId = activeConversationId,
+                activeDestination = activeDestination,
                 onCollapse = onToggleCollapse,
                 onNewChat = onNewChat,
+                onOpenAmbient = onOpenAmbient,
+                onOpenTemplates = onOpenTemplates,
                 onSelectConversation = onSelectConversation,
                 onRenameConversation = onRenameConversation,
                 onDeleteConversation = onDeleteConversation,
@@ -116,8 +128,11 @@ fun Sidebar(
 
 @Composable
 private fun CollapsedSidebarRail(
+    activeDestination: AppDestination,
     onExpand: () -> Unit,
     onNewChat: () -> Unit,
+    onOpenAmbient: () -> Unit,
+    onOpenTemplates: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Column(
@@ -152,12 +167,62 @@ private fun CollapsedSidebarRail(
             )
         }
 
+        Spacer(modifier = Modifier.height(8.dp))
+
+        IconButton(
+            onClick = onOpenAmbient,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (activeDestination == AppDestination.AMBIENT) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    } else {
+                        Color.Transparent
+                    },
+                ),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.GraphicEq,
+                contentDescription = "Ambient",
+                tint = if (activeDestination == AppDestination.AMBIENT) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
         Spacer(modifier = Modifier.weight(1f))
 
         HorizontalDivider(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             color = MaterialTheme.colorScheme.outlineVariant,
         )
+
+        IconButton(
+            onClick = onOpenTemplates,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (activeDestination == AppDestination.TEMPLATES) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    } else {
+                        Color.Transparent
+                    },
+                ),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Description,
+                contentDescription = "Templates",
+                tint = if (activeDestination == AppDestination.TEMPLATES) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
 
         IconButton(onClick = onOpenSettings) {
             Icon(
@@ -173,8 +238,11 @@ private fun CollapsedSidebarRail(
 private fun ExpandedSidebarContent(
     conversations: List<Conversation>,
     activeConversationId: String?,
+    activeDestination: AppDestination,
     onCollapse: () -> Unit,
     onNewChat: () -> Unit,
+    onOpenAmbient: () -> Unit,
+    onOpenTemplates: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onRenameConversation: (String, String) -> Unit,
     onDeleteConversation: (String) -> Unit,
@@ -248,6 +316,48 @@ private fun ExpandedSidebarContent(
             )
         }
 
+        // Ambient button below New Chat
+        val ambientSelected = activeDestination == AppDestination.AMBIENT
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (ambientSelected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    } else {
+                        Color.Transparent
+                    },
+                )
+                .clickable(onClick = onOpenAmbient)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.GraphicEq,
+                contentDescription = "Ambient",
+                tint = if (ambientSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "Ambient",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (ambientSelected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (ambientSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+            )
+        }
+
         Text(
             text = "Recent Chats",
             style = MaterialTheme.typography.labelMedium,
@@ -274,7 +384,7 @@ private fun ExpandedSidebarContent(
                 }
             } else {
                 items(conversations, key = { it.id }) { conversation ->
-                    val isSelected = conversation.id == activeConversationId
+                    val isSelected = activeDestination == AppDestination.CHAT && conversation.id == activeConversationId
                     val isEditing = editingId == conversation.id
 
                     ConversationRow(
@@ -301,15 +411,55 @@ private fun ExpandedSidebarContent(
             }
         }
 
-        // Fixed bottom Settings button
+        // Fixed bottom Templates & Settings buttons
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        val templatesSelected = activeDestination == AppDestination.TEMPLATES
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 2.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (templatesSelected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    } else {
+                        Color.Transparent
+                    },
+                )
+                .clickable(onClick = onOpenTemplates)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Description,
+                contentDescription = "Templates",
+                tint = if (templatesSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = "Templates",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (templatesSelected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (templatesSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 8.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onOpenSettings)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
