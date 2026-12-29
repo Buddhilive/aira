@@ -28,11 +28,13 @@ import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.state.AmbientStateHolder
 import com.buddhilive.aira.state.ChatStateHolder
+import com.buddhilive.aira.state.PatientStateHolder
 import com.buddhilive.aira.ui.components.AmbientScreen
 import com.buddhilive.aira.ui.components.ChatComposer
 import com.buddhilive.aira.ui.components.ChatMessageArea
 import com.buddhilive.aira.ui.components.ChatTopBar
 import com.buddhilive.aira.ui.components.ModelRequiredBanner
+import com.buddhilive.aira.ui.components.PatientsScreen
 import com.buddhilive.aira.ui.components.SettingsDialog
 import com.buddhilive.aira.ui.components.Sidebar
 import com.buddhilive.aira.ui.components.TemplatesScreen
@@ -56,13 +58,25 @@ fun App(
             ensureEngineReadyAction = { state.ensureEngineReadyForExternalTask() },
         )
     }
+    val patients = remember(state, ambient) {
+        PatientStateHolder(
+            scope = scope,
+            isModelReadyProvider = { state.isModelReady },
+            isEngineBusyProvider = { state.isStreaming || state.isCompacting || ambient.isUsingEngine },
+            ensureEngineReadyAction = { state.ensureEngineReadyForExternalTask() },
+            onPatientDeleted = state::onPatientDeleted,
+        )
+    }
     var activeDestination by remember { mutableStateOf(AppDestination.CHAT) }
 
-    LaunchedEffect(ambient.isUsingEngine) {
-        state.externalEngineBusy = ambient.isUsingEngine
+    LaunchedEffect(ambient.isUsingEngine, patients.isUsingEngine) {
+        state.externalEngineBusy = ambient.isUsingEngine || patients.isUsingEngine
     }
-    DisposableEffect(ambient) {
-        onDispose { ambient.dispose() }
+    DisposableEffect(ambient, patients) {
+        onDispose {
+            ambient.dispose()
+            patients.dispose()
+        }
     }
 
     val platform = remember { getPlatform() }
@@ -94,6 +108,11 @@ fun App(
                         activeDestination = AppDestination.AMBIENT
                         ambient.refreshNotes()
                     },
+                    onOpenPatients = {
+                        activeDestination = AppDestination.PATIENTS
+                        patients.refreshPatients()
+                        patients.refreshActivePatientRecords()
+                    },
                     onOpenTemplates = {
                         activeDestination = AppDestination.TEMPLATES
                         ambient.refreshTemplates()
@@ -119,6 +138,7 @@ fun App(
                     val topBarTitle = when (activeDestination) {
                         AppDestination.CHAT -> active?.title ?: "New Chat"
                         AppDestination.AMBIENT -> "Ambient Scriber"
+                        AppDestination.PATIENTS -> "Patients"
                         AppDestination.TEMPLATES -> "Templates"
                     }
                     ChatTopBar(
@@ -173,10 +193,10 @@ fun App(
                                 isModelReady = state.isModelReady,
                                 contextUsage = state.contextUsage,
                                 isCompacting = state.isCompacting,
-                                compactionProgressText = if (ambient.isUsingEngine) {
-                                    "Ambient Scriber is using MedGemma 2…"
-                                } else {
-                                    state.compactionProgressText
+                                compactionProgressText = when {
+                                    ambient.isUsingEngine -> "Ambient Scriber is using MedGemma 2…"
+                                    patients.isUsingEngine -> "Patient Record extraction is using MedGemma 2…"
+                                    else -> state.compactionProgressText
                                 },
                                 compactionError = state.compactionError,
                                 canCompactNow = state.canCompactNow,
@@ -192,6 +212,11 @@ fun App(
                                 onOpenSettings = state::openSettings,
                                 onSend = state::sendCurrentMessage,
                                 onStop = state::stopStreaming,
+                                activePatientName = state.activePatientName,
+                                isPatientDeleted = state.isActivePatientDeleted,
+                                isPatientLocked = state.isActivePatientLocked,
+                                onSelectPatient = state::selectPatientForChat,
+                                onClearPatient = state::clearPendingChatPatient,
                             )
                         }
                         AppDestination.AMBIENT -> {
@@ -199,6 +224,22 @@ fun App(
                                 ambient = ambient,
                                 isModelReady = state.isModelReady,
                                 onOpenSettings = state::openSettings,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        AppDestination.PATIENTS -> {
+                            PatientsScreen(
+                                patients = patients,
+                                isModelReady = state.isModelReady,
+                                onOpenSettings = state::openSettings,
+                                onOpenAmbientNote = { note ->
+                                    ambient.openSavedNote(note)
+                                    activeDestination = AppDestination.AMBIENT
+                                },
+                                onStartChatWithPatient = { patient ->
+                                    state.startNewChatWithPatient(patient)
+                                    activeDestination = AppDestination.CHAT
+                                },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -256,6 +297,30 @@ fun App(
                     onRemoveModel = state::removeModel,
                     onClearAllChats = state::clearAllChats,
                     onRetainAmbientAudioChange = state::updateRetainAmbientAudio,
+                )
+            }
+
+            val switchTarget = state.pendingSwitchPatient
+            if (switchTarget != null) {
+                AlertDialog(
+                    onDismissRequest = state::dismissPatientSwitchPrompt,
+                    title = { Text("Start a new chat for ${switchTarget.fullName}?") },
+                    text = {
+                        Text(
+                            "This chat is locked to ${state.activePatientName ?: "another patient"} once messages have been sent. " +
+                                "Start a new chat to ask questions about ${switchTarget.fullName}?",
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = state::confirmPatientSwitchToNewChat) {
+                            Text("Start New Chat")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = state::dismissPatientSwitchPrompt) {
+                            Text("Keep Current Chat")
+                        }
+                    },
                 )
             }
 

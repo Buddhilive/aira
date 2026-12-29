@@ -295,6 +295,8 @@ data class Conversation(
     val compaction: ContextCompactionState? = null,
     val contextTokens: Int? = null,
     val pubmedEnabled: Boolean = false,
+    val patientId: String? = null,
+    val patientNameSnapshot: String? = null,
 )
 
 @Serializable

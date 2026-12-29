@@ -38,6 +38,7 @@ import com.buddhilive.aira.model.KeyValueEntry
 import com.buddhilive.aira.model.NoteSectionValue
 import com.buddhilive.aira.model.NoteTemplate
 import com.buddhilive.aira.model.PagedResult
+import com.buddhilive.aira.model.Patient
 import com.buddhilive.aira.model.PatientInfo
 import com.buddhilive.aira.model.TemplateFieldType
 import com.buddhilive.aira.model.TemplateSection
@@ -572,6 +573,31 @@ class AmbientStateHolder(
 
     fun updateDraftPatientInfo(patientInfo: PatientInfo) {
         activeNote = activeNote?.copy(patientInfo = patientInfo)
+    }
+
+    fun linkActiveNoteToPatient(patient: Patient?) {
+        val current = activeNote ?: return
+        val updatedInfo = if (patient != null) {
+            current.patientInfo.copy(
+                name = patient.fullName,
+                ageOrDob = patient.dobOrAge.ifBlank { current.patientInfo.ageOrDob },
+                sexGender = patient.sexGender.ifBlank { current.patientInfo.sexGender },
+                patientId = patient.mrn.ifBlank { current.patientInfo.patientId },
+            )
+        } else {
+            current.patientInfo
+        }
+        val updated = current.copy(
+            patientId = patient?.id,
+            patientInfo = updatedInfo,
+            updatedAtMs = currentTimeMillis(),
+        )
+        activeNote = updated
+        if (isSavedNote) {
+            upsertAmbientNote(updated)
+            refreshNotes()
+        }
+        showToast(if (patient != null) "Linked to ${patient.fullName}" else "Unlinked patient")
     }
 
     fun updateDraftSection(updated: NoteSectionValue) {

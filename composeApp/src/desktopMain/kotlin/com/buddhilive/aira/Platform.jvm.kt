@@ -2,6 +2,8 @@ package com.buddhilive.aira
 
 import com.buddhilive.aira.audio.AmbientAudioManager
 import com.buddhilive.aira.data.AiraDatabase
+import com.buddhilive.aira.data.PatientFileStorage
+import com.buddhilive.aira.inference.PatientToolRegistration
 import com.buddhilive.aira.model.AmbientNote
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
@@ -15,11 +17,16 @@ import com.buddhilive.aira.model.MAX_AUDIO_FILE_BYTES
 import com.buddhilive.aira.model.MAX_AUDIO_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_IMAGES_PER_MESSAGE
 import com.buddhilive.aira.model.MAX_IMAGE_FILE_BYTES
+import com.buddhilive.aira.model.MedicalRecord
 import com.buddhilive.aira.model.NoteTemplate
 import com.buddhilive.aira.model.PagedResult
+import com.buddhilive.aira.model.Patient
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.PubMedKeyValidationResult
 import com.buddhilive.aira.model.PubMedSearchResult
+import com.buddhilive.aira.model.RecordCategory
+import com.buddhilive.aira.model.RecordScanPickResult
+import com.buddhilive.aira.model.RecordSourceFile
 import com.buddhilive.aira.model.SUPPORTED_AUDIO_EXTENSIONS
 import com.buddhilive.aira.model.SUPPORTED_IMAGE_EXTENSIONS
 import com.buddhilive.aira.model.formatBytes
@@ -334,3 +341,62 @@ actual fun copyTextToClipboard(text: String) {
 }
 
 actual fun currentDateIso(): String = java.time.LocalDate.now().toString()
+
+// Patient Records — Persistence
+actual fun listPatients(query: String, page: Int, pageSize: Int): PagedResult<Patient> =
+    AiraDatabase.listPatients(query, page, pageSize)
+
+actual fun searchPatientsQuick(query: String, limit: Int): List<Patient> =
+    AiraDatabase.searchPatientsQuick(query, limit)
+
+actual fun getPatient(patientId: String): Patient? =
+    AiraDatabase.getPatient(patientId)
+
+actual fun upsertPatient(patient: Patient) {
+    AiraDatabase.upsertPatient(patient)
+}
+
+actual fun deletePatientAndCleanup(patientId: String) {
+    AiraDatabase.deletePatient(patientId)
+    PatientFileStorage.deletePatientFiles(patientId)
+}
+
+actual fun listMedicalRecords(
+    patientId: String,
+    categoryFilter: RecordCategory?,
+    includePending: Boolean,
+): List<MedicalRecord> = AiraDatabase.listMedicalRecords(patientId, categoryFilter, includePending)
+
+actual fun getMedicalRecord(recordId: String): MedicalRecord? =
+    AiraDatabase.getMedicalRecord(recordId)
+
+actual fun upsertMedicalRecord(record: MedicalRecord) {
+    AiraDatabase.upsertMedicalRecord(record)
+}
+
+actual fun deleteMedicalRecordAndCleanup(patientId: String, recordId: String) {
+    AiraDatabase.deleteMedicalRecord(recordId)
+    PatientFileStorage.deleteRecordFiles(patientId, recordId)
+}
+
+actual fun listAmbientNotesForPatient(patientId: String): List<AmbientNote> =
+    AiraDatabase.listAmbientNotesForPatient(patientId)
+
+actual fun linkAmbientNoteToPatient(noteId: String, patientId: String?) {
+    AiraDatabase.linkAmbientNoteToPatient(noteId, patientId)
+}
+
+// Patient Records — Scan/PDF Files
+actual fun pickRecordScanFiles(): RecordScanPickResult =
+    PatientFileStorage.pickRecordScanFiles()
+
+actual suspend fun importRecordScanFiles(
+    patientId: String,
+    recordId: String,
+    sourcePaths: List<String>,
+): List<RecordSourceFile> = PatientFileStorage.importRecordScanFiles(patientId, recordId, sourcePaths)
+
+// Patient Records — Chat Tool Registration
+actual fun registerPatientRecordTools() {
+    PatientToolRegistration.ensureRegistered()
+}

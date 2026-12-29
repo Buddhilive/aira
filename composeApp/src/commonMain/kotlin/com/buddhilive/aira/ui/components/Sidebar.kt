@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,6 +80,7 @@ fun Sidebar(
     onToggleCollapse: () -> Unit,
     onNewChat: () -> Unit,
     onOpenAmbient: () -> Unit = {},
+    onOpenPatients: () -> Unit = {},
     onOpenTemplates: () -> Unit = {},
     onSelectConversation: (String) -> Unit,
     onRenameConversation: (String, String) -> Unit,
@@ -105,6 +107,7 @@ fun Sidebar(
                 onExpand = onToggleCollapse,
                 onNewChat = onNewChat,
                 onOpenAmbient = onOpenAmbient,
+                onOpenPatients = onOpenPatients,
                 onOpenTemplates = onOpenTemplates,
                 onOpenSettings = onOpenSettings,
             )
@@ -116,6 +119,7 @@ fun Sidebar(
                 onCollapse = onToggleCollapse,
                 onNewChat = onNewChat,
                 onOpenAmbient = onOpenAmbient,
+                onOpenPatients = onOpenPatients,
                 onOpenTemplates = onOpenTemplates,
                 onSelectConversation = onSelectConversation,
                 onRenameConversation = onRenameConversation,
@@ -132,6 +136,7 @@ private fun CollapsedSidebarRail(
     onExpand: () -> Unit,
     onNewChat: () -> Unit,
     onOpenAmbient: () -> Unit,
+    onOpenPatients: () -> Unit,
     onOpenTemplates: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -193,6 +198,32 @@ private fun CollapsedSidebarRail(
             )
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
+
+        IconButton(
+            onClick = onOpenPatients,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (activeDestination == AppDestination.PATIENTS) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    } else {
+                        Color.Transparent
+                    },
+                ),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PeopleOutline,
+                contentDescription = "Patients",
+                tint = if (activeDestination == AppDestination.PATIENTS) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
         Spacer(modifier = Modifier.weight(1f))
 
         HorizontalDivider(
@@ -242,6 +273,7 @@ private fun ExpandedSidebarContent(
     onCollapse: () -> Unit,
     onNewChat: () -> Unit,
     onOpenAmbient: () -> Unit,
+    onOpenPatients: () -> Unit,
     onOpenTemplates: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onRenameConversation: (String, String) -> Unit,
@@ -350,6 +382,48 @@ private fun ExpandedSidebarContent(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (ambientSelected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (ambientSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+            )
+        }
+
+        // Patients button directly below Ambient
+        val patientsSelected = activeDestination == AppDestination.PATIENTS
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (patientsSelected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    } else {
+                        Color.Transparent
+                    },
+                )
+                .clickable(onClick = onOpenPatients)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PeopleOutline,
+                contentDescription = "Patients",
+                tint = if (patientsSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "Patients",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (patientsSelected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (patientsSelected) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurface

@@ -30,6 +30,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.litertlm.jvm)
             implementation(libs.sqlite.jdbc)
+            implementation(libs.pdfbox)
         }
 
         commonTest.dependencies {

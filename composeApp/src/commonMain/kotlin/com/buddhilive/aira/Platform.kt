@@ -11,12 +11,17 @@ import com.buddhilive.aira.model.EngineInitResult
 import com.buddhilive.aira.model.GenerationRequest
 import com.buddhilive.aira.model.InferenceConfigSnapshot
 import com.buddhilive.aira.model.LocalModelState
+import com.buddhilive.aira.model.MedicalRecord
 import com.buddhilive.aira.model.ModelDownloadResult
 import com.buddhilive.aira.model.NoteTemplate
 import com.buddhilive.aira.model.PagedResult
+import com.buddhilive.aira.model.Patient
 import com.buddhilive.aira.model.PersistedAppState
 import com.buddhilive.aira.model.PubMedKeyValidationResult
 import com.buddhilive.aira.model.PubMedSearchResult
+import com.buddhilive.aira.model.RecordCategory
+import com.buddhilive.aira.model.RecordScanPickResult
+import com.buddhilive.aira.model.RecordSourceFile
 import com.buddhilive.aira.model.StreamChunk
 import com.buddhilive.aira.model.SummarizationResult
 import com.buddhilive.aira.model.SystemHardwareInfo
@@ -148,3 +153,39 @@ expect fun cancelActiveAmbientGeneration()
 // Utilities
 expect fun copyTextToClipboard(text: String)
 expect fun currentDateIso(): String
+
+// Patient Records — Persistence
+expect fun listPatients(query: String, page: Int, pageSize: Int): PagedResult<Patient>
+expect fun searchPatientsQuick(query: String, limit: Int = 20): List<Patient>
+expect fun getPatient(patientId: String): Patient?
+expect fun upsertPatient(patient: Patient)
+expect fun deletePatientAndCleanup(patientId: String)
+
+expect fun listMedicalRecords(
+    patientId: String,
+    categoryFilter: RecordCategory? = null,
+    includePending: Boolean = true,
+): List<MedicalRecord>
+expect fun getMedicalRecord(recordId: String): MedicalRecord?
+expect fun upsertMedicalRecord(record: MedicalRecord)
+expect fun deleteMedicalRecordAndCleanup(patientId: String, recordId: String)
+
+expect fun listAmbientNotesForPatient(patientId: String): List<AmbientNote>
+expect fun linkAmbientNoteToPatient(noteId: String, patientId: String?)
+
+// Patient Records — Scan/PDF Files & Extraction
+expect fun pickRecordScanFiles(): RecordScanPickResult
+expect suspend fun importRecordScanFiles(
+    patientId: String,
+    recordId: String,
+    sourcePaths: List<String>,
+): List<RecordSourceFile>
+expect suspend fun extractRecordBatchWithMedGemma(
+    imagePaths: List<String>,
+    systemPrompt: String,
+    prompt: String,
+): String
+expect fun cancelActiveRecordExtraction()
+
+// Patient Records — Chat Tool Registration
+expect fun registerPatientRecordTools()

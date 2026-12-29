@@ -19,8 +19,11 @@ import com.buddhilive.aira.deletePartialModelFiles
 import com.buddhilive.aira.downloadModelFile
 import com.buddhilive.aira.generatePubMedQuery
 import com.buddhilive.aira.getInstalledModelPath
+import com.buddhilive.aira.getPatient
 import com.buddhilive.aira.initializeInferenceEngine
 import com.buddhilive.aira.inspectLocalModel
+import com.buddhilive.aira.listAmbientNotesForPatient
+import com.buddhilive.aira.listMedicalRecords
 import com.buddhilive.aira.model.AppSettings
 import com.buddhilive.aira.model.AttachedFile
 import com.buddhilive.aira.model.COMPACTION_CHUNK_BUDGET_RATIO
@@ -48,6 +51,7 @@ import com.buddhilive.aira.model.ModelDownloadStatus
 import com.buddhilive.aira.model.ModelFileMetadata
 import com.buddhilive.aira.model.PUBMED_MAX_RESULTS
 import com.buddhilive.aira.model.PUBMED_QUERY_SYSTEM_PROMPT
+import com.buddhilive.aira.model.Patient
 import com.buddhilive.aira.model.PubMedArticle
 import com.buddhilive.aira.model.PubMedGrounding
 import com.buddhilive.aira.model.PubMedKeyValidationResult
@@ -58,12 +62,14 @@ import com.buddhilive.aira.model.ThemeMode
 import com.buddhilive.aira.model.TokenValidationResult
 import com.buddhilive.aira.model.buildCompactionChunks
 import com.buddhilive.aira.model.buildCompactionPrompt
+import com.buddhilive.aira.model.buildPatientChatContextBlock
 import com.buddhilive.aira.model.estimateConversationContextTokens
 import com.buddhilive.aira.model.estimateTextTokens
 import com.buddhilive.aira.model.evaluateSystemFeasibility
 import com.buddhilive.aira.model.messagesAfterCutoff
 import com.buddhilive.aira.pickAttachments
 import com.buddhilive.aira.refreshAvailableRamBytes
+import com.buddhilive.aira.registerPatientRecordTools
 import com.buddhilive.aira.searchPubMed
 import com.buddhilive.aira.streamInference
 import com.buddhilive.aira.summarizeForCompaction
@@ -108,6 +114,15 @@ class ChatStateHolder(
         private set
 
     var newChatPubMedEnabled by mutableStateOf(false)
+        private set
+
+    var newChatPatientId by mutableStateOf<String?>(null)
+        private set
+
+    var newChatPatientName by mutableStateOf<String?>(null)
+        private set
+
+    var pendingSwitchPatient by mutableStateOf<Patient?>(null)
         private set
 
     var pubmedKeyValidationStatus by mutableStateOf(PubMedKeyValidationStatus.IDLE)
@@ -204,6 +219,31 @@ class ChatStateHolder(
     val activePubMedEnabled: Boolean
         get() = activeConversation?.pubmedEnabled ?: newChatPubMedEnabled
 
+    val activePatientId: String?
+        get() = activeConversation?.patientId ?: newChatPatientId
+
+    val activePatientName: String?
+        get() {
+            val conv = activeConversation
+            return if (conv != null) {
+                conv.patientId?.let { getPatient(it)?.fullName } ?: conv.patientNameSnapshot
+            } else {
+                newChatPatientName
+            }
+        }
+
+    val isActivePatientDeleted: Boolean
+        get() {
+            val conv = activeConversation ?: return false
+            return conv.patientId == null && !conv.patientNameSnapshot.isNullOrBlank()
+        }
+
+    val isActivePatientLocked: Boolean
+        get() {
+            val conv = activeConversation ?: return false
+            return conv.messages.isNotEmpty() && (conv.patientId != null || !conv.patientNameSnapshot.isNullOrBlank())
+        }
+
     val sortedConversations: List<Conversation>
         get() = conversations.sortedByDescending { it.updatedAtMs }
 
@@ -269,6 +309,7 @@ class ChatStateHolder(
             modelDownloadStatus == ModelDownloadStatus.CHECKING
 
     init {
+        registerPatientRecordTools()
         val loaded = AiraStore.load()
         if (loaded != null) {
             conversations = loaded.conversations
@@ -523,11 +564,77 @@ class ChatStateHolder(
         stopStreaming()
         activeConversationId = null
         newChatPubMedEnabled = false
+        newChatPatientId = null
+        newChatPatientName = null
+        pendingSwitchPatient = null
         compactionError = null
         compactionDismissedConvId = null
         inputText = ""
         pendingAttachments = emptyList()
         attachmentErrors = emptyList()
+    }
+
+    fun startNewChatWithPatient(patient: Patient) {
+        startNewChat()
+        newChatPatientId = patient.id
+        newChatPatientName = patient.fullName
+    }
+
+    fun selectPatientForChat(patient: Patient) {
+        if (isActivePatientLocked) {
+            if (activePatientId != patient.id) {
+                pendingSwitchPatient = patient
+            }
+            return
+        }
+        val conv = activeConversation
+        if (conv == null) {
+            newChatPatientId = patient.id
+            newChatPatientName = patient.fullName
+        } else {
+            conversations = conversations.map { c ->
+                if (c.id == conv.id) {
+                    c.copy(patientId = patient.id, patientNameSnapshot = patient.fullName)
+                } else {
+                    c
+                }
+            }
+            persistConversation(conv.id)
+        }
+    }
+
+    fun clearPendingChatPatient() {
+        if (isActivePatientLocked) return
+        val conv = activeConversation
+        if (conv == null) {
+            newChatPatientId = null
+            newChatPatientName = null
+        } else {
+            conversations = conversations.map { c ->
+                if (c.id == conv.id) c.copy(patientId = null, patientNameSnapshot = null) else c
+            }
+            persistConversation(conv.id)
+        }
+    }
+
+    fun dismissPatientSwitchPrompt() {
+        pendingSwitchPatient = null
+    }
+
+    fun confirmPatientSwitchToNewChat() {
+        val target = pendingSwitchPatient ?: return
+        pendingSwitchPatient = null
+        startNewChatWithPatient(target)
+    }
+
+    fun onPatientDeleted(patientId: String) {
+        if (newChatPatientId == patientId) {
+            newChatPatientId = null
+            newChatPatientName = null
+        }
+        conversations = conversations.map { conv ->
+            if (conv.patientId == patientId) conv.copy(patientId = null) else conv
+        }
     }
 
     fun togglePubMedEnabled() {
@@ -634,9 +741,13 @@ class ChatStateHolder(
                 messages = listOf(userMessage, assistantPlaceholder),
                 updatedAtMs = now,
                 pubmedEnabled = newChatPubMedEnabled,
+                patientId = newChatPatientId,
+                patientNameSnapshot = newChatPatientName,
             )
             conversations = listOf(newConv) + conversations
             activeConversationId = targetConvId
+            newChatPatientId = null
+            newChatPatientName = null
         } else {
             priorHistory = existing.messages
             conversations = conversations.map { conv ->
@@ -808,12 +919,22 @@ class ChatStateHolder(
                     }
                 }
 
+                val convForPrompt = conversations.firstOrNull { it.id == conversationId }
+                val patientContextBlock = convForPrompt?.patientId?.let { pid ->
+                    getPatient(pid)?.let { pat ->
+                        val approved = listMedicalRecords(pid, includePending = false)
+                        val ambientNotes = listAmbientNotesForPatient(pid)
+                        buildPatientChatContextBlock(pat, approved, ambientNotes)
+                    }
+                }.orEmpty()
+                val effectiveSystemPrompt = settings.systemPrompt + patientContextBlock
+
                 val request = GenerationRequest(
                     conversationId = conversationId,
                     history = history,
                     userMessage = userMessage,
                     thinkingEnabled = settings.thinkingEnabled,
-                    systemPrompt = settings.systemPrompt,
+                    systemPrompt = effectiveSystemPrompt,
                     contextLengthTokens = settings.contextLengthTokens,
                     compaction = compaction,
                     groundedUserPromptOverride = groundedPromptOverride,

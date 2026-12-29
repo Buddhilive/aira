@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -75,9 +77,11 @@ import com.buddhilive.aira.model.AttachmentKind
 import com.buddhilive.aira.model.COMPACTION_TRIGGER_THRESHOLD
 import com.buddhilive.aira.model.CompactionError
 import com.buddhilive.aira.model.ContextUsageSnapshot
+import com.buddhilive.aira.model.Patient
 import com.buddhilive.aira.model.formatBytes
 import com.buddhilive.aira.model.formatDuration
 import com.buddhilive.aira.model.formatTokenCount
+import com.buddhilive.aira.searchPatientsQuick
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -107,9 +111,21 @@ fun ChatComposer(
     onOpenSettings: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    activePatientName: String? = null,
+    isPatientDeleted: Boolean = false,
+    isPatientLocked: Boolean = false,
+    onSelectPatient: (Patient) -> Unit = {},
+    onClearPatient: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val canSend = enabled && !isStreaming && !isCompacting && (inputText.isNotBlank() || attachments.isNotEmpty())
+    val mentionMatch = remember(inputText) {
+        Regex("""(?:^|\s)@([^\s@]*)$""").find(inputText)
+    }
+    val mentionQuery = mentionMatch?.groupValues?.getOrNull(1)
+    val mentionResults = remember(mentionQuery) {
+        if (mentionQuery != null) searchPatientsQuick(mentionQuery, 8) else emptyList()
+    }
 
     Column(
         modifier = modifier
@@ -293,6 +309,144 @@ fun ChatComposer(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (mentionQuery != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                RoundedCornerShape(12.dp),
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Select patient for @mention",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            if (mentionResults.isEmpty()) {
+                                Text(
+                                    text = if (mentionQuery.isBlank()) "No patients in directory yet." else "No patients matching \"@$mentionQuery\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            } else {
+                                mentionResults.forEach { pat ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                val matchRange = mentionMatch.range
+                                                val prefix = inputText.substring(0, matchRange.first)
+                                                val cleaned = if (prefix.isNotEmpty() && !prefix.endsWith(" ")) "$prefix " else prefix
+                                                onInputChange(cleaned)
+                                                onSelectPatient(pat)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Person,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = pat.fullName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        val meta = listOfNotNull(
+                                            pat.mrn.takeIf(String::isNotBlank)?.let { "MRN: $it" },
+                                            pat.dobOrAge.takeIf(String::isNotBlank),
+                                        ).joinToString(" · ")
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!activePatientName.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isPatientDeleted) {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = if (isPatientLocked || isPatientDeleted) 10.dp else 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPatientLocked) Icons.Outlined.Lock else Icons.Outlined.Person,
+                                    contentDescription = null,
+                                    tint = if (isPatientDeleted) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (isPatientDeleted) {
+                                        "Unlinked patient: $activePatientName"
+                                    } else {
+                                        "@$activePatientName"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isPatientDeleted) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                )
+                                if (!isPatientLocked && !isPatientDeleted) {
+                                    IconButton(
+                                        onClick = onClearPatient,
+                                        modifier = Modifier.size(20.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Remove patient context",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (attachments.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

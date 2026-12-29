@@ -6,6 +6,7 @@ kotlinxSerialization = "1.8.1"
 materialIconsExtended = "1.7.3"
 litertlm = "0.21.0"
 sqliteJdbc = "3.55.0.0"
+pdfbox = "3.0.4"
 
 [libraries]
 kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "kotlinxCoroutines" }
@@ -14,6 +15,7 @@ material-icons-extended = { module = "org.jetbrains.compose.material:material-ic
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 litertlm-jvm = { module = "com.google.ai.edge.litertlm:litertlm-jvm", version.ref = "litertlm" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqliteJdbc" }
+pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
 
 [plugins]
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

@@ -20,6 +20,7 @@ import kotlinx.serialization.json.putJsonObject
 enum class AppDestination {
     CHAT,
     AMBIENT,
+    PATIENTS,
     TEMPLATES,
 }
 
@@ -92,6 +93,7 @@ data class AmbientNote(
     val title: String,
     val templateId: String,
     val templateName: String,
+    val patientId: String? = null,
     val patientInfo: PatientInfo = PatientInfo(),
     val sections: List<NoteSectionValue> = emptyList(),
     val rawTranscript: String = "",

@@ -50,6 +50,7 @@ private object LitertLmManager {
     var activePubMedQueryConversation: Conversation? = null
     var activeTranscriptionConversation: Conversation? = null
     var activeAmbientGenConversation: Conversation? = null
+    var activeRecordExtractionConversation: Conversation? = null
 
     @Volatile
     var cancelRequested: Boolean = false
@@ -65,6 +66,9 @@ private object LitertLmManager {
 
     @Volatile
     var ambientGenCancelRequested: Boolean = false
+
+    @Volatile
+    var recordExtractionCancelRequested: Boolean = false
 
     @Volatile
     var windowsDxcLoaded: Boolean = false
@@ -122,7 +126,13 @@ private object LitertLmManager {
         activeAmbientGenConversation = null
     }
 
+    fun closeRecordExtractionConversationLocked() {
+        runCatching { activeRecordExtractionConversation?.close() }
+        activeRecordExtractionConversation = null
+    }
+
     fun closeAllLocked() {
+        closeRecordExtractionConversationLocked()
         closeAmbientGenConversationLocked()
         closeTranscriptionConversationLocked()
         closePubMedQueryConversationLocked()
@@ -687,6 +697,68 @@ actual suspend fun generateStructuredAmbientNote(
 actual fun cancelActiveAmbientGeneration() {
     LitertLmManager.ambientGenCancelRequested = true
     val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeAmbientGenConversation }
+    runCatching { conv?.cancelProcess() }
+}
+
+actual suspend fun extractRecordBatchWithMedGemma(
+    imagePaths: List<String>,
+    systemPrompt: String,
+    prompt: String,
+): String = withContext(Dispatchers.IO) {
+    LitertLmManager.recordExtractionCancelRequested = false
+    val validFiles = imagePaths.map(::File).filter { it.exists() && it.isFile }
+    if (validFiles.isEmpty()) {
+        throw IllegalArgumentException("No valid scan images found for extraction.")
+    }
+
+    val tempConv = synchronized(LitertLmManager.lock) {
+        val eng = LitertLmManager.engine
+            ?: throw IllegalStateException("Inference engine is not initialized.")
+        LitertLmManager.closeConversationLocked()
+        LitertLmManager.closeRecordExtractionConversationLocked()
+        val convConfig = ConversationConfig(
+            systemInstruction = systemPrompt.trim().takeIf { it.isNotEmpty() }?.let { Contents.of(it) },
+            initialMessages = emptyList(),
+            tools = emptyList(),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        eng.createConversation(convConfig).also {
+            LitertLmManager.activeRecordExtractionConversation = it
+        }
+    }
+
+    try {
+        if (LitertLmManager.recordExtractionCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Record extraction cancelled.")
+        }
+        val parts = mutableListOf<Content>()
+        validFiles.forEach { f ->
+            parts += Content.ImageFile(f.absolutePath)
+        }
+        parts += Content.Text(prompt)
+
+        val response = tempConv.sendMessage(
+            contents = Contents.of(parts),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        if (LitertLmManager.recordExtractionCancelRequested) {
+            throw kotlinx.coroutines.CancellationException("Record extraction cancelled.")
+        }
+        LitertLmManager.extractText(response).trim()
+    } finally {
+        synchronized(LitertLmManager.lock) {
+            if (LitertLmManager.activeRecordExtractionConversation === tempConv) {
+                LitertLmManager.closeRecordExtractionConversationLocked()
+            } else {
+                runCatching { tempConv.close() }
+            }
+        }
+    }
+}
+
+actual fun cancelActiveRecordExtraction() {
+    LitertLmManager.recordExtractionCancelRequested = true
+    val conv = synchronized(LitertLmManager.lock) { LitertLmManager.activeRecordExtractionConversation }
     runCatching { conv?.cancelProcess() }
 }
 

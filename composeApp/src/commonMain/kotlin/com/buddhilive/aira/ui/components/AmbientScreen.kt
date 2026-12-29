@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.buddhilive.aira.ambientAudioExists
+import com.buddhilive.aira.getPatient
 import com.buddhilive.aira.model.AMBIENT_WARN_SECONDS_DEFAULT
 import com.buddhilive.aira.model.AmbientBgStage
 import com.buddhilive.aira.model.AmbientNote
@@ -87,6 +88,7 @@ import com.buddhilive.aira.model.KeyValueEntry
 import com.buddhilive.aira.model.NoteSectionValue
 import com.buddhilive.aira.model.NoteTemplate
 import com.buddhilive.aira.model.TemplateFieldType
+import com.buddhilive.aira.searchPatientsQuick
 import com.buddhilive.aira.state.AmbientStateHolder
 import com.buddhilive.aira.state.formatElapsed
 
@@ -1018,6 +1020,119 @@ private fun AmbientNoteDetailView(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     val p = note.patientInfo
+                    val linkedPatient = remember(note.patientId) {
+                        note.patientId?.let { getPatient(it) }
+                    }
+                    var patientPickerOpen by remember { mutableStateOf(false) }
+                    var patientPickerQuery by remember { mutableStateOf("") }
+                    val candidatePatients = remember(patientPickerOpen, patientPickerQuery) {
+                        if (patientPickerOpen) searchPatientsQuick(patientPickerQuery, 8) else emptyList()
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (linkedPatient != null) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Linked Patient: ${linkedPatient.fullName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    IconButton(
+                                        onClick = { ambient.linkActiveNoteToPatient(null) },
+                                        modifier = Modifier.size(20.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Unlink patient",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Not linked to a Patient Record",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Box {
+                            OutlinedButton(
+                                onClick = {
+                                    patientPickerQuery = ""
+                                    patientPickerOpen = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (linkedPatient == null) "Link Patient" else "Change Patient",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = patientPickerOpen,
+                                onDismissRequest = { patientPickerOpen = false },
+                            ) {
+                                OutlinedTextField(
+                                    value = patientPickerQuery,
+                                    onValueChange = { patientPickerQuery = it },
+                                    placeholder = { Text("Search patient…") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .widthIn(min = 240.dp)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                                if (candidatePatients.isEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("No patients found") },
+                                        onClick = {},
+                                        enabled = false,
+                                    )
+                                } else {
+                                    candidatePatients.forEach { pat ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(pat.fullName, fontWeight = FontWeight.Medium)
+                                                    val sub = listOfNotNull(
+                                                        pat.mrn.takeIf(String::isNotBlank)?.let { "MRN: $it" },
+                                                        pat.dobOrAge.takeIf(String::isNotBlank),
+                                                    ).joinToString(" · ")
+                                                    if (sub.isNotBlank()) {
+                                                        Text(
+                                                            sub,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onClick = {
+                                                patientPickerOpen = false
+                                                ambient.linkActiveNoteToPatient(pat)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (ambient.isEditingNote) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
